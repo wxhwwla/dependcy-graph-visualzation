@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.pnpm-store/
+.pnpm-home/
+.corepack/
+.npm-cache/
+artifacts/renderer/
+artifacts/endfield/
+artifacts/dsh/
+.depgraph/
+tests/.tmp-*
+tests/output-*
+src/renderer/generated.ts
+*.log

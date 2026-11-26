@@ -1,0 +1,58 @@
+{
+  "name": "dependency-graph-visualization",
+  "version": "0.1.0",
+  "description": "Offline dependency graph visualization for Python projects (M0)",
+  "type": "module",
+  "packageManager": "pnpm@10.12.1",
+  "bin": {
+    "depgraph": "./dist/cli/main.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./dsh": {
+      "types": "./dist/host/dsh/index.d.ts",
+      "import": "./dist/host/dsh/index.js"
+    },
+    "./client": "./dist/host/dsh/client.iife.js"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [],
+      "immediately": true
+    }
+  },
+  "scripts": {
+    "build:renderer": "tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts",
+    "build:core": "tsdown --config tsdown.config.ts",
+    "build:client": "tsdown --config tsdown.client.config.ts",
+    "build": "tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts && tsdown --config tsdown.config.ts && tsdown --config tsdown.client.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts && tsx --test tests/*.test.ts",
+    "check": "tsc --noEmit && tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts && tsx --test tests/*.test.ts && tsdown --config tsdown.config.ts && tsdown --config tsdown.client.config.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/react": "^19.1.13",
+    "react": "^19.1.1",
+    "tsdown": "^0.15.4",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

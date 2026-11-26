@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import { apply as applyHost } from "../src/host/dsh/index";
+import { apply as applyClient, DepgraphToolView } from "../src/host/dsh/client";
+import type { AnalyzeProgress } from "../src/core/types";
+import { createFixture, removeFixture, writeFixtureFiles } from "./helpers";
+
+interface TestBridge {
+  rebuild?: () => AsyncIterable<AnalyzeProgress>;
+  openLocation?: (file: string, line: number) => void;
+}
+
+interface TestGlobal {
+  window?: {
+    __DEPGRAPH_HOSTS__?: Record<string, TestBridge>;
+  };
+  host?: {
+    call: (method: string, args?: unknown) => Promise<never>;
+  };
+  harness?: {
+    handle: (name: string, handler: (args: never) => unknown) => void | (() => void);
+  };
+}
+
+type ToolViewProps = ConstructorParameters<typeof DepgraphToolView>[0];
+const runtime = globalThis as unknown as TestGlobal;
+const mounted: DepgraphToolView[] = [];
+const fixtures: string[] = [];
+const disposers: Array<() => void> = [];
+
+afterEach(async () => {
+  while (mounted.length > 0) mounted.pop()!.componentWillUnmount();
+  while (disposers.length > 0) disposers.pop()!();
+  delete runtime.window;
+  delete runtime.host;
+  delete runtime.harness;
+  await Promise.all(fixtures.splice(0).map(removeFixture));
+});
+
+function mount(props: ToolViewProps): DepgraphToolView {
+  const view = new DepgraphToolView(props);
+  Object.assign(view, {
+    setState(update: Partial<DepgraphToolView["state"]>) {
+      view.state = { ...view.state, ...update };
+      view.componentDidUpdate();
+    },
+  });
+  mounted.push(view);
+  view.componentDidMount();
+  return view;
+}
+
+function registry(): Record<string, TestBridge> {
+  const bridges = runtime.window?.__DEPGRAPH_HOSTS__;
+  assert.ok(bridges);
+  return bridges;
+}
+
+function installConnection() {
+  type RpcResult = { ok: true; value: unknown } | { ok: false; error: { message: string } };
+  const routes = new Map<string, (request: Request) => Promise<Response>>();
+  const invoke = async (endpoint: string, payload: unknown): Promise<RpcResult> => {
+    const route = routes.get(`/api/${endpoint}`);
+    assert.ok(route);
+    const response = await route(new Request(`http://test/api/${endpoint}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ rpcId: "test", payload }),
+    }));
+    const body = await response.json() as { result: RpcResult };
+    return body.result;
+  };
+  applyHost({
+    tools: { register: () => undefined },
+    connection: {
+      fetch: {
+        register(route: { path: string; fetch: (request: Request) => Promise<Response> }) {
+          routes.set(route.path, route.fetch);
+          return async () => { routes.delete(route.path); };
+        },
+      },
+    },
+    effect(effect: () => void | (() => void)) {
+      const dispose = effect();
+      if (dispose) disposers.push(dispose);
+    },
+  });
+  applyClient({
+    slots: { inject: () => undefined, register: () => undefined },
+    connection: {
+      rpc: {
+        async call(channel: string, endpoint: string, payload: unknown): Promise<RpcResult> {
+          assert.equal(channel, "/api");
+          return invoke(endpoint, payload);
+        },
+      },
+    },
+  });
+  return invoke;
+}
+
+test("每张工具卡片持有独立桥接并在卸载时精确清理", () => {
+  runtime.window = {};
+  const opened: string[] = [];
+  const first = mount({
+    result: { meta: { html: "<html>first</html>", root: "/first" } },
+    openFile: (path) => opened.push(path),
+  });
+  const firstId = Object.keys(registry())[0];
+  const second = mount({
+    result: { meta: { html: "<html>second</html>", root: "/second" } },
+    openFile: (path) => opened.push(path),
+  });
+
+  assert.equal(Object.keys(registry()).length, 2);
+  registry()[firstId].openLocation?.("src/main.py", 12);
+  assert.deepEqual(opened, ["/first/src/main.py"]);
+
+  first.componentWillUnmount();
+  mounted.splice(mounted.indexOf(first), 1);
+  assert.equal(Object.keys(registry()).length, 1);
+  assert.ok(registry()[firstId] === undefined);
+  second.componentWillUnmount();
+  mounted.splice(mounted.indexOf(second), 1);
+  assert.equal(Object.keys(registry()).length, 0);
+});
+
+test("普通 dsh 包复用并发重建、替换当前图并保留终态结果", async () => {
+  const root = await createFixture("rebuild");
+  fixtures.push(root);
+  await writeFixtureFiles(root, {
+    "main.py": "import helper\n",
+    "helper.py": "def run():\n    return 1\n",
+  });
+  const invoke = installConnection();
+
+  runtime.window = {};
+  const out = join(root, "output", "graph.html");
+  const storage = join(root, "storage");
+  const request = { root, out, storage };
+  const [first, second] = await Promise.all([
+    invoke("depgraph-rebuild-start", request),
+    invoke("depgraph-rebuild-start", request),
+  ]);
+  assert.ok(first.ok && second.ok);
+  const jobId = (first.value as { id: string }).id;
+  assert.equal((second.value as { id: string }).id, jobId);
+
+  const view = mount({
+    result: {
+      meta: {
+        html: "<html>old</html>",
+        path: out,
+        root,
+        storage,
+        nodes: 1,
+        edges: 1,
+      },
+    },
+  });
+  const bridge = Object.values(registry())[0];
+  assert.ok(bridge.rebuild);
+
+  const events: AnalyzeProgress[] = [];
+  for await (const event of bridge.rebuild!()) events.push(event);
+
+  assert.ok(events.some((event) => event.type === "start"));
+  assert.ok(events.some((event) => event.type === "file"));
+  assert.ok(events.some((event) => event.type === "complete"));
+  assert.match(view.state.html ?? "", /^<!doctype html>/);
+  assert.notEqual(view.state.html, "<html>old</html>");
+  const rendered = view.render() as unknown as {
+    props: { children: Array<{ props: { children: string } }> };
+  };
+  assert.match(rendered.props.children[0].props.children, /2 节点/);
+
+  const terminal = await invoke("depgraph-rebuild-status", { id: jobId, cursor: 0 });
+  const repeated = await invoke("depgraph-rebuild-status", { id: jobId, cursor: 0 });
+  assert.ok(terminal.ok && repeated.ok);
+  assert.equal((terminal.value as { done: boolean }).done, true);
+  assert.match(((repeated.value as { result: { html: string } }).result.html), /^<!doctype html>/);
+});
+
+
+test("工具卡片卸载会中止重建状态轮询", async () => {
+  runtime.window = {};
+  let statusSignal: AbortSignal | undefined;
+  let statusCalls = 0;
+  let finishStatus: ((result: { ok: true; value: unknown }) => void) | null = null;
+  applyClient({
+    slots: { inject: () => undefined, register: () => undefined },
+    connection: {
+      rpc: {
+        async call(channel: string, endpoint: string, _payload: unknown, signal?: AbortSignal) {
+          assert.equal(channel, "/api");
+          if (endpoint === "depgraph-rebuild-start") return { ok: true, value: { id: "slow-job" } };
+          statusCalls += 1;
+          statusSignal = signal;
+          return new Promise<{ ok: true; value: unknown }>((resolve) => { finishStatus = resolve; });
+        },
+      },
+    },
+  });
+  const view = mount({
+    result: {
+      meta: {
+        html: "<html>old</html>",
+        path: "/tmp/graph.html",
+        root: "/tmp",
+        storage: "/tmp/storage",
+      },
+    },
+  });
+  const bridge = Object.values(registry())[0];
+  assert.ok(bridge.rebuild);
+  const iterator = bridge.rebuild!()[Symbol.asyncIterator]();
+  const pending = iterator.next();
+  for (let attempt = 0; attempt < 20 && !finishStatus; attempt += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.ok(finishStatus);
+
+  view.componentWillUnmount();
+  const finish = finishStatus as unknown as (result: { ok: true; value: unknown }) => void;
+  finish({
+    ok: true,
+    value: { events: [], cursor: 0, done: true, result: { html: "new" }, error: null },
+  });
+  await pending;
+  assert.equal(statusSignal?.aborted, true);
+  assert.equal(statusCalls, 1);
+});

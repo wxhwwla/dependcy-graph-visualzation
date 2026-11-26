@@ -1,0 +1,154 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { discoverPythonFiles, type DiscoveredFile } from "./discovery";
+import { renderOfflineHtml } from "../renderer/html";
+import { BuildLogger, FileAstCache } from "./storage";
+import type { AnalyzeOptions, AnalyzeResult } from "./types";
+import {
+  detectPythonRuntime,
+  extractPythonAst,
+  PYTHON_EXTRACTOR_VERSION,
+  type FileAstResult,
+} from "../extractors/python-ast";
+import { buildPythonDependencyGraph } from "../extractors/python-graph";
+
+interface PendingFile {
+  file: DiscoveredFile;
+  contentHash: string;
+  index: number;
+}
+
+function isMainModule(relpath: string): boolean {
+  return relpath === "__main__.py" || relpath.endsWith("/__main__.py");
+}
+
+function rehydrateCachedAst(file: DiscoveredFile, cached: FileAstResult): FileAstResult {
+  return {
+    ...cached,
+    relpath: file.relpath,
+    entry: Boolean(cached.mainGuard) || isMainModule(file.relpath),
+  };
+}
+
+export async function analyze(rootInput: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
+  const startedAt = Date.now();
+  const root = resolve(rootInput);
+  const storageDir = resolve(options.storageDir ?? join(root, ".depgraph"));
+  const useCache = options.useCache ?? true;
+  let logger: BuildLogger | null = null;
+
+  try {
+    const files = discoverPythonFiles(root);
+    if (files.length === 0) throw new Error(`未发现 Python 源文件: ${root}`);
+
+    logger = await BuildLogger.create(storageDir, options.verbose, options.onLog);
+    logger.info(`开始分析 ${root}`);
+    logger.info(`存储目录 ${storageDir}`);
+    options.onProgress?.({ type: "start", root, files: files.length });
+
+    const runtime = await detectPythonRuntime(options.pythonExecutable, options.signal);
+    logger.info(`Python AST 握手成功 · Python ${runtime.version} · ${runtime.executable}`);
+    logger.info(`发现 ${files.length} 个 Python 文件`);
+
+    const cache = new FileAstCache(storageDir);
+    if (useCache) await cache.initialize();
+    const astByPath = new Map<string, FileAstResult>();
+    const pending: PendingFile[] = [];
+    let cacheHits = 0;
+
+    for (const [index, file] of files.entries()) {
+      if (options.signal?.aborted) throw options.signal.reason ?? new Error("分析已取消");
+      const contents = await readFile(file.absolutePath);
+      const contentHash = createHash("sha256").update(contents).digest("hex");
+      const cached = useCache
+        ? await cache.read(contentHash, PYTHON_EXTRACTOR_VERSION, runtime.version)
+        : null;
+      if (cached) {
+        cacheHits += 1;
+        astByPath.set(file.relpath, rehydrateCachedAst(file, cached));
+        options.onProgress?.({ type: "file", file: file.relpath, index: index + 1, total: files.length, cached: true });
+      } else {
+        pending.push({ file, contentHash, index });
+      }
+      if ((index + 1) % 100 === 0) logger.info(`已读取并检查缓存 ${index + 1}/${files.length}`);
+    }
+
+    const chunkSize = 100;
+    for (let offset = 0; offset < pending.length; offset += chunkSize) {
+      const chunk = pending.slice(offset, offset + chunkSize);
+      const extracted = await extractPythonAst(runtime, chunk.map((item) => item.file), options.signal);
+      for (const [chunkIndex, ast] of extracted.entries()) {
+        const item = chunk[chunkIndex];
+        astByPath.set(item.file.relpath, ast);
+        if (useCache) {
+          await cache.write({
+            ...ast,
+            contentHash: item.contentHash,
+            extractorVersion: PYTHON_EXTRACTOR_VERSION,
+            pythonVersion: runtime.version,
+          });
+        }
+        options.onProgress?.({
+          type: "file",
+          file: item.file.relpath,
+          index: item.index + 1,
+          total: files.length,
+          cached: false,
+        });
+        if (ast.error) logger.info(`单文件解析失败 ${item.file.relpath}:${ast.error.line} ${ast.error.message}`);
+      }
+      logger.info(`AST 索引进度 ${Math.min(offset + chunkSize, pending.length)}/${pending.length} 个未命中文件`);
+    }
+
+    const records = files.map((file) => {
+      const ast = astByPath.get(file.relpath);
+      if (!ast) throw new Error(`缺少 AST 结果: ${file.relpath}`);
+      return { file, ast };
+    });
+    if (records.every((record) => record.ast.error)) {
+      throw new Error("全部 Python 文件解析失败，已中止生成");
+    }
+
+    const graph = buildPythonDependencyGraph(root, records, runtime.version);
+    const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+    for (const edge of graph.edges) {
+      const from = nodesById.get(edge.from);
+      const to = nodesById.get(edge.to);
+      logger.debug(`${edge.site?.file ?? from?.file}:${edge.site?.line ?? 0} ${from?.qualname ?? edge.from} -> ${to?.qualname ?? edge.to} [${edge.confidence}] ${edge.note ?? ""}`);
+    }
+
+    const html = renderOfflineHtml(graph);
+    const outFile = options.outFile ? resolve(options.outFile) : null;
+    if (outFile) {
+      await mkdir(dirname(outFile), { recursive: true });
+      await writeFile(outFile, html, "utf8");
+    }
+
+    const durationMs = Date.now() - startedAt;
+    logger.info(`生成完成 · 节点 ${graph.nodes.length} · 边 ${graph.edges.length} · 入口 ${graph.stats.entries} · 失败 ${graph.stats.failed} · 文件解析率 ${graph.stats.parsedCoverage}% · 边确定率 ${graph.stats.edgeCoverage}% · 缓存命中 ${cacheHits}/${files.length} · 耗时 ${durationMs} ms`);
+    if (outFile) logger.info(`HTML ${outFile}`);
+    options.onProgress?.({ type: "complete", nodes: graph.nodes.length, edges: graph.edges.length, durationMs });
+
+    return {
+      graph,
+      html,
+      outFile,
+      storageDir,
+      logFile: logger.file,
+      durationMs,
+      cache: { hits: cacheHits, misses: files.length - cacheHits },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger?.info(`生成失败 · ${message}`);
+    options.onProgress?.({ type: "failed", error: message });
+    throw error;
+  } finally {
+    await logger?.close();
+  }
+}
+
+export function defaultOutputName(rootInput: string): string {
+  return `${basename(resolve(rootInput)) || "graph"}.html`;
+}
