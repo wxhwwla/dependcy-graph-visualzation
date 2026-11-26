@@ -8,6 +8,7 @@ dist/
 artifacts/renderer/
 artifacts/endfield/
 artifacts/dsh/
+artifacts/pyo3/
 .depgraph/
 tests/.tmp-*
 tests/output-*
