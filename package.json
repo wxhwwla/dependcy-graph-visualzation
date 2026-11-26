@@ -1,7 +1,7 @@
 {
   "name": "dependency-graph-visualization",
   "version": "0.1.0",
-  "description": "Offline dependency graph visualization for Python projects (M0)",
+  "description": "Offline dependency graph visualization for Python and Rust projects (M2)",
   "type": "module",
   "packageManager": "pnpm@10.12.1",
   "bin": {

@@ -5,8 +5,8 @@ import {
   type TreeNode,
   type TreeRow,
 } from "./tree-model";
-import { buildFunctionTree, type FunctionTreeResult } from "./function-tree";
-import { buildFunctionDetails, searchGraph } from "./details-model";
+import { buildFunctionTree, functionNodeLabel, type FunctionTreeResult } from "./function-tree";
+import { buildFunctionDetails, formatNodeLanguage, searchGraph } from "./details-model";
 
 interface PackedGraph {
   v: number;
@@ -25,6 +25,7 @@ interface PackedGraph {
     ownerTypes: string[];
     notes: string[];
     sources: string[];
+    boundaries?: string[];
   };
   meta: {
     rootName: string;
@@ -57,6 +58,7 @@ export function decodeGraph(packed: PackedGraph): { nodes: TreeNode[]; edges: Tr
     const flags = Number(row[10]);
     return {
       index: Number(row[0]),
+      lang: packed.pools.languages[Number(row[1])],
       kind: packed.pools.kinds[Number(row[2])],
       name: packed.pools.names[Number(row[3])],
       qualname: packed.pools.qualnames[Number(row[4])],
@@ -69,6 +71,7 @@ export function decodeGraph(packed: PackedGraph): { nodes: TreeNode[]; edges: Tr
       entry: (flags & 4) !== 0,
       parsed: PARSED_STATES[(flags >> 3) & 3],
       ownerType: Number(row[11]) >= 0 ? packed.pools.ownerTypes[Number(row[11])] : undefined,
+      boundary: Number(row[12]) >= 0 ? packed.pools.boundaries?.[Number(row[12])] : undefined,
     };
   });
   const edges = packed.edges.flatMap((row) => {
@@ -85,6 +88,7 @@ export function decodeGraph(packed: PackedGraph): { nodes: TreeNode[]; edges: Tr
       file: Number(row[4]) >= 0 ? packed.files[Number(row[4])] : "",
       line: Number(row[5]),
       note: Number(row[6]) >= 0 ? packed.pools.notes[Number(row[6])] : "",
+      source: Number(row[7]) >= 0 ? packed.pools.sources[Number(row[7])] : undefined,
     }];
   });
   return { nodes, edges };
@@ -337,8 +341,9 @@ export async function bootstrap(): Promise<void> {
         const li = document.createElement("li");
         const button = document.createElement("button");
         const confidence = item.edge.confidence === "exact" ? "确定" : item.edge.confidence === "possible" ? "可能" : "启发式";
-        button.textContent = `${item.node.qualname} · ${confidence}${item.weight > 1 ? ` · ${item.weight} 次` : ""}`;
-        button.title = button.textContent;
+        const boundary = item.edge.source === "pyo3" ? " · PyO3 边界" : "";
+        button.textContent = `${item.node.qualname} · ${confidence}${item.weight > 1 ? ` · ${item.weight} 次` : ""}${boundary}`;
+        button.title = `${button.textContent}${item.edge.note ? `\n${item.edge.note}` : ""}`;
         button.addEventListener("click", () => showDetails(item.node.index));
         li.append(button);
         list.append(li);
@@ -348,9 +353,10 @@ export async function bootstrap(): Promise<void> {
       const details = buildFunctionDetails(nodes, edges, selectedId, granularity);
       if (!details) return;
       const node = details.selected;
+      const bridged = edges.some((edge) => edge.source === "pyo3" && (edge.from === node.index || edge.to === node.index));
       detailTitle.textContent = node.qualname;
       detailPath.textContent = node.file ? `${node.file}:${node.line}` : "外部节点";
-      detailMeta.textContent = `${node.signature ?? ""}\n包 ${node.unit} · 类型 ${node.ownerType ?? "-"} · ${node.exported ? "导出" : "未导出"} · 解析 ${node.parsed} · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
+      detailMeta.textContent = `${node.signature ?? ""}\n${formatNodeLanguage({ lang: node.lang, boundary: node.boundary ?? (bridged ? "pyo3" : undefined) })} · 包 ${node.unit} · 类型 ${node.ownerType ?? "-"} · ${node.exported ? "导出" : "未导出"} · 解析 ${node.parsed} · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
       const upstream = [...details.upstream.exact, ...(showPossible ? details.upstream.possible : []), ...(showHeuristic ? details.upstream.heuristic : [])];
       const downstream = [...details.downstream.exact, ...(showPossible ? details.downstream.possible : []), ...(showHeuristic ? details.downstream.heuristic : [])];
       fillDetailList("upstream-list", upstream);
@@ -375,7 +381,8 @@ export async function bootstrap(): Promise<void> {
         for (const result of group.results) {
           const button = document.createElement("button");
           button.className = "search-result";
-          button.textContent = `${result.qualname} · ${result.file}`;
+          const language = formatNodeLanguage(result);
+          button.textContent = `${language ? `${language} · ` : ""}${result.qualname} · ${result.file}`;
           button.addEventListener("click", () => {
             if (result.kind === "module" || result.kind === "package") setCallModule(result.file);
             showDetails(result.index);
@@ -429,7 +436,7 @@ export async function bootstrap(): Promise<void> {
         const node = row.node;
         const summary = row.kind === "external-summary";
         if (!node && !summary) continue;
-        const displayName = summary ? `外部调用 ${row.externalEdges.length} 项` : node!.name;
+        const displayName = summary ? `外部调用 ${row.externalEdges.length} 项` : node!.kind === "group" ? node!.name : functionNodeLabel(node!);
         const group = svgElement("g");
         group.setAttribute("transform", `translate(${row.depth * 215 + 12},${index * rowHeight + 10})`);
         const classes = ["node"];

@@ -32,6 +32,7 @@ export function packDependencyGraph(graph: DependencyGraph): Record<string, unkn
   const names = createPool();
   const notes = createPool();
   const sources = createPool();
+  const boundaries = createPool();
   const languages = createPool(["py", "rs", "cpp"]);
   const kinds = createPool(["function", "method", "lambda", "type", "module", "package", "extern"]);
   const edgeKinds = createPool(["call", "reference", "import", "include"]);
@@ -60,6 +61,7 @@ export function packDependencyGraph(graph: DependencyGraph): Record<string, unkn
       node.range[2],
       flags,
       node.owner_type ? addToPool(ownerTypes, node.owner_type) : -1,
+      node.boundary ? addToPool(boundaries, node.boundary) : -1,
     ];
   });
 
@@ -104,6 +106,7 @@ export function packDependencyGraph(graph: DependencyGraph): Record<string, unkn
     edges: packedEdges,
     pools: {
       languages: languages.values,
+      boundaries: boundaries.values,
       kinds: kinds.values,
       edgeKinds: edgeKinds.values,
       confidences: confidences.values,

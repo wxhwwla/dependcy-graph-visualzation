@@ -19,6 +19,7 @@ interface ResultMeta {
   storage?: string;
   python?: string;
   pyright?: string;
+  rustAnalyzer?: string;
   noCache?: boolean;
   nodes?: number;
   edges?: number;
@@ -34,6 +35,10 @@ interface HostCaller {
 }
 
 type ClientRpcResult = { ok: true; value: unknown } | { ok: false; error: { message: string } };
+
+class RebuildRpcTimeoutError extends Error {}
+
+let rebuildRpcAttempts = 3;
 
 interface ClientConnection {
   rpc: {
@@ -154,39 +159,52 @@ export class DepgraphToolView extends Component<ToolViewProps, ToolViewState> {
     const controller = new AbortController();
     this.rebuildController = controller;
     const { signal } = controller;
+    let jobId: string | undefined;
+    let cursor = 0;
+    let failures = 0;
     try {
-      const started = await host.call("depgraph-rebuild-start", {
-        root: meta.root,
-        out: meta.path,
-        storage: meta.storage,
-        python: meta.python,
-        pyright: meta.pyright,
-        no_cache: meta.noCache,
-      }, signal) as { id?: string };
-      if (signal.aborted) return;
-      if (!started.id) throw new Error("宿主未返回重建任务标识");
-
-      let cursor = 0;
       for (;;) {
-        if (signal.aborted) return;
-        const status = await host.call("depgraph-rebuild-status", {
-          id: started.id,
-          cursor,
-        }, signal) as RebuildStatus;
-        if (signal.aborted) return;
-        if (!Array.isArray(status.events)) throw new Error("宿主返回了无效的重建进度");
-        for (const event of status.events) yield event;
-        cursor = status.cursor;
-        if (status.error) throw new Error(status.error);
-        if (status.done) {
-          if (!status.result?.html) throw new Error("重建完成但宿主未返回 HTML");
-          this.installMeta(status.result);
-          return;
+        try {
+          if (signal.aborted) return;
+          if (!jobId) {
+            const started = await host.call("depgraph-rebuild-start", {
+              root: meta.root,
+              out: meta.path,
+              storage: meta.storage,
+              python: meta.python,
+              pyright: meta.pyright,
+              rust_analyzer: meta.rustAnalyzer,
+              no_cache: meta.noCache,
+            }, signal) as { id?: string };
+            if (!started.id) throw new Error("宿主未返回重建任务标识");
+            jobId = started.id;
+          }
+          const status = await host.call("depgraph-rebuild-status", { id: jobId, cursor }, signal) as RebuildStatus;
+          if (signal.aborted) return;
+          if (!Array.isArray(status.events)) throw new Error("宿主返回了无效的重建进度");
+          for (const event of status.events) yield event;
+          if (!Number.isSafeInteger(status.cursor) || status.cursor < cursor) throw new Error("宿主返回了无效的重建游标");
+          cursor = status.cursor;
+          failures = 0;
+          if (status.error) throw new Error(status.error);
+          if (status.done) {
+            if (!status.result?.html) throw new Error("重建完成但宿主未返回 HTML");
+            this.installMeta(status.result);
+            return;
+          }
+          await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 100));
+        } catch (error) {
+          if (signal.aborted) return;
+          if (!(error instanceof RebuildRpcTimeoutError)) throw error;
+          failures += 1;
+          if (failures >= rebuildRpcAttempts) throw new Error(`DSH 重建连续超时 ${failures} 次，已停止等待`);
         }
-        await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 100));
       }
     } catch (error) {
-      if (!signal.aborted) throw error;
+      if (!signal.aborted) {
+        controller.abort();
+        throw error;
+      }
     } finally {
       if (this.rebuildController === controller) this.rebuildController = null;
     }
@@ -211,12 +229,25 @@ export class DepgraphToolView extends Component<ToolViewProps, ToolViewState> {
 
 export const inject = ["slots", "connection"];
 
-export function apply(ctx: SlotContext): void {
+export function apply(
+  ctx: SlotContext,
+  options: { rebuildRequestTimeoutMs?: number; rebuildRpcAttempts?: number } = {},
+): void {
+  const timeoutMs = Math.max(1, options.rebuildRequestTimeoutMs ?? 120_000);
+  rebuildRpcAttempts = Math.max(1, options.rebuildRpcAttempts ?? 3);
   hostCaller = {
     async call(method, args, signal) {
-      const result = await ctx.connection.rpc.call("/api", method, args, signal);
-      if (!result.ok) throw new Error(result.error.message);
-      return result.value;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new RebuildRpcTimeoutError(`DSH RPC 超时: ${method} (${timeoutMs} ms)`)), timeoutMs);
+      });
+      try {
+        const result = await Promise.race([ctx.connection.rpc.call("/api", method, args, signal), timeout]);
+        if (!result.ok) throw new Error(result.error.message);
+        return result.value;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
   };
   ctx.slots.inject("tool.call.toolview", () => {

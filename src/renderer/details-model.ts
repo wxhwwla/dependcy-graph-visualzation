@@ -1,5 +1,10 @@
 import type { TreeEdge, TreeNode } from "./tree-model";
 
+export function formatNodeLanguage(node: Pick<TreeNode, "lang" | "boundary">): string {
+  const language = node.lang === "py" ? "Python" : node.lang === "rs" ? "Rust" : node.lang === "cpp" ? "C++" : "";
+  return node.boundary ? `${language}${language ? " · " : ""}${node.boundary === "pyo3" ? "PyO3" : node.boundary} 边界` : language;
+}
+
 export interface SearchGroup {
   category: "unit" | "type" | "function" | "file";
   label: string;

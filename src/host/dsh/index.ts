@@ -14,6 +14,7 @@ interface ToolArguments {
   storage: string;
   python?: string;
   pyright?: string;
+  rust_analyzer?: string;
   no_cache?: boolean;
 }
 
@@ -55,6 +56,7 @@ interface PresentationMeta {
   storage: string;
   python?: string;
   pyright?: string;
+  rustAnalyzer?: string;
   noCache?: boolean;
   nodes: number;
   edges: number;
@@ -83,6 +85,7 @@ async function runAnalysis(
     storageDir: resolve(args.storage),
     pythonExecutable: args.python,
     pyrightExecutable: args.pyright,
+    rustAnalyzerExecutable: args.rust_analyzer,
     useCache: !args.no_cache,
     signal,
     onProgress,
@@ -108,6 +111,7 @@ function createPresentationMeta(args: ToolArguments, value: ToolResult): Present
     storage: value.storageDir,
     ...(args.python === undefined ? {} : { python: args.python }),
     ...(args.pyright === undefined ? {} : { pyright: args.pyright }),
+    ...(args.rust_analyzer === undefined ? {} : { rustAnalyzer: args.rust_analyzer }),
     ...(args.no_cache === undefined ? {} : { noCache: args.no_cache }),
     nodes: value.nodes,
     edges: value.edges,
@@ -126,6 +130,7 @@ function registerRebuildConnection(connection: HostConnection) {
         storage: resolve(args.storage),
         python: args.python ?? "",
         pyright: args.pyright ?? "",
+        rustAnalyzer: args.rust_analyzer ?? "",
         noCache: Boolean(args.no_cache),
       }),
       storageKey: resolve(args.storage),
@@ -224,15 +229,16 @@ export const inject = ["tools", "connection"];
 export function createDepgraphTool(): Record<string, unknown> {
   return {
     name: "depgraph_generate",
-    description: "分析 Python 项目的 AST 模块依赖，生成零外部依赖的离线 HTML，并在支持的工具卡片中打开。out 与 storage 必须显式指定，避免写入被分析项目。",
+    description: "分析 Python / Rust 项目的模块与函数依赖，生成零外部依赖的离线 HTML，并在支持的工具卡片中打开。out 与 storage 必须显式指定，避免写入被分析项目。",
     parameters: {
       type: "object",
       properties: {
-        root: { type: "string", description: "只读分析的 Python 项目绝对路径" },
+        root: { type: "string", description: "只读分析的 Python / Rust 项目绝对路径" },
         out: { type: "string", description: "HTML 输出绝对路径" },
         storage: { type: "string", description: "文件分析缓存与日志的绝对路径" },
         python: { type: "string", description: "可选 Python 解释器路径" },
         pyright: { type: "string", description: "可选 pyright-langserver 路径" },
+        rust_analyzer: { type: "string", description: "可选 rust-analyzer 路径" },
         no_cache: { type: "boolean", description: "是否禁用缓存" },
       },
       required: ["root", "out", "storage"],

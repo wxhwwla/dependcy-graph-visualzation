@@ -3,8 +3,25 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CachedFileAst } from "../extractors/python-ast";
+import type { CachedRustFile, RustFileResult } from "../extractors/rust-analysis";
 
 const pendingCacheWrites = new Map<string, Promise<void>>();
+
+async function writeCacheRecord(directory: string, contentHash: string, record: unknown): Promise<void> {
+  const destination = join(directory, `${contentHash}.json`);
+  const previous = pendingCacheWrites.get(destination) ?? Promise.resolve();
+  const operation = previous.catch(() => undefined).then(async () => {
+    const temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`;
+    await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+    await rename(temporary, destination);
+  });
+  pendingCacheWrites.set(destination, operation);
+  try {
+    await operation;
+  } finally {
+    if (pendingCacheWrites.get(destination) === operation) pendingCacheWrites.delete(destination);
+  }
+}
 
 export class FileAstCache {
   private readonly directory: string;
@@ -38,6 +55,7 @@ export class FileAstCache {
         relpath: record.relpath,
         imports: record.imports,
         references: record.references ?? [],
+        nativeCalls: record.nativeCalls ?? [],
         signatures: record.signatures ?? {},
         functionSymbols: record.functionSymbols ?? [],
         functionCalls: record.functionCalls ?? [],
@@ -54,19 +72,48 @@ export class FileAstCache {
   }
 
   async write(record: CachedFileAst): Promise<void> {
-    const destination = join(this.directory, `${record.contentHash}.json`);
-    const previous = pendingCacheWrites.get(destination) ?? Promise.resolve();
-    const operation = previous.catch(() => undefined).then(async () => {
-      const temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`;
-      await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, "utf8");
-      await rename(temporary, destination);
-    });
-    pendingCacheWrites.set(destination, operation);
+    await writeCacheRecord(this.directory, record.contentHash, record);
+  }
+}
+
+export class FileRustCache {
+  private readonly directory: string;
+
+  constructor(storageDir: string) {
+    this.directory = join(storageDir, "rust-files");
+  }
+
+  async initialize(): Promise<void> {
+    await mkdir(this.directory, { recursive: true });
+  }
+
+  async read(contentHash: string, extractorVersion: string, analyzerVersion: string, environmentHash: string): Promise<RustFileResult | null> {
     try {
-      await operation;
-    } finally {
-      if (pendingCacheWrites.get(destination) === operation) pendingCacheWrites.delete(destination);
+      const record = JSON.parse(await readFile(join(this.directory, `${contentHash}.json`), "utf8")) as CachedRustFile;
+      if (
+        record.contentHash !== contentHash ||
+        record.extractorVersion !== extractorVersion ||
+        record.rustAnalyzerVersion !== analyzerVersion ||
+        record.environmentHash !== environmentHash ||
+        record.analysisError
+      ) return null;
+      return {
+        relpath: record.relpath,
+        symbols: record.symbols ?? [],
+        functionCalls: (record.functionCalls ?? []).map((record) => ({ ...record, fromCache: true })),
+        pyo3Exports: record.pyo3Exports ?? { functions: [], modules: [] },
+        analysisError: null,
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (error instanceof SyntaxError) return null;
+      throw error;
     }
+  }
+
+  async write(record: CachedRustFile): Promise<void> {
+    if (record.analysisError) throw new Error("Rust 分析失败结果不得写入缓存");
+    await writeCacheRecord(this.directory, record.contentHash, record);
   }
 }
 
@@ -74,6 +121,7 @@ export interface FileAstResultView {
   relpath: CachedFileAst["relpath"];
   imports: CachedFileAst["imports"];
   references: CachedFileAst["references"];
+  nativeCalls: CachedFileAst["nativeCalls"];
   signatures: CachedFileAst["signatures"];
   functionSymbols: CachedFileAst["functionSymbols"];
   functionCalls: CachedFileAst["functionCalls"];
