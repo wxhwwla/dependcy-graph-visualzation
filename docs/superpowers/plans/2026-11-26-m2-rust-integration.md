@@ -10,7 +10,7 @@
 
 **规格：** `docs/dependency-graph-design-plan.md` §3、§4.1–4.3、§4.6、§5、§7 M2。
 
-**当前状态：** 任务 1–4 已完成并提交；任务 5 的真实 PyO3、dsh 和 endfield 验收已通过，独立审查的 Important 项已修复，78/78 测试与构建通过，正在合并收尾。
+**当前状态：** M2 已完成并合并到 `main`。任务 1–5 全部完成；独立审查的 Important 项已修复，78/78 测试与构建通过，真实 PyO3、dsh 和 endfield 验收通过。
 
 ## 全局约束
 
@@ -110,5 +110,5 @@
   - `corepack pnpm check` 全绿，检查最终 HTML 的节点/边和浏览器错误面板。
 - [x] **步骤 3：独立审查与修复**
   - 按 requesting-code-review 审查 main..HEAD；Critical/Important 先失败测试再修，Minor 记录延后。
-- [ ] **步骤 4：提交并收尾**
+- [x] **步骤 4：提交并收尾**
   - 提交必要修复，随后执行 finishing-a-development-branch。
