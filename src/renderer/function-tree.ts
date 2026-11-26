@@ -1,4 +1,10 @@
 import { ModuleTree, type TreeEdge, type TreeNode, type TreeRow } from "./tree-model";
+import { formatNodeLanguage } from "./details-model";
+
+export function functionNodeLabel(node: TreeNode): string {
+  const language = formatNodeLanguage(node);
+  return `${language ? `${language} · ` : ""}${node.name}`;
+}
 
 export interface FunctionTreeResult {
   roots: TreeNode[];
@@ -92,6 +98,7 @@ export function buildFunctionTree(
         exported: false,
         entry: false,
         parsed: "full",
+        lang: nodes[source].lang,
       });
       groupedEdges.push({
         from: source,

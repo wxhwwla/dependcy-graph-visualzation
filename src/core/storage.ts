@@ -99,6 +99,7 @@ export class FileRustCache {
         relpath: record.relpath,
         symbols: record.symbols ?? [],
         functionCalls: (record.functionCalls ?? []).map((record) => ({ ...record, fromCache: true })),
+        pyo3Exports: record.pyo3Exports ?? { functions: [], modules: [] },
         analysisError: null,
       };
     } catch (error) {

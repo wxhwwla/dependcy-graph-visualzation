@@ -12,6 +12,8 @@ export interface TreeNode {
   parsed: string;
   ownerType?: string;
   signature?: string;
+  lang?: string;
+  boundary?: string;
 }
 
 export interface TreeEdge {
@@ -22,6 +24,7 @@ export interface TreeEdge {
   file: string;
   line: number;
   note: string;
+  source?: string;
 }
 
 export interface TreeRow {

@@ -86,3 +86,30 @@ test("Rust 分析失败保留 Python 图且不缓存瞬时失败", async () => {
   assert.ok(recovered.graph.nodes.some((node) => node.id === "rs:src/lib.rs:function:1"));
   assert.deepEqual(recovered.graph.failures, []);
 });
+
+
+test("真实 PyO3 项目生成 Python 到 Rust 的确定桥并复用缓存", async () => {
+  const root = await createFixture("pyo3-pipeline");
+  fixtures.push(root);
+  await writeFixtureFiles(root, {
+    "Cargo.toml": '[package]\nname = "mymod"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\ncrate-type = ["cdylib", "rlib"]\n\n[dependencies]\npyo3 = { version = "0.23", features = ["extension-module"] }\n',
+    "src/lib.rs": "use pyo3::prelude::*;\n\n#[pyfunction]\nfn scale(value: i32) -> i32 { value * 2 }\n\n#[pyfunction(name = \"different\")]\nfn renamed(value: i32) -> i32 { value * 3 }\n\n#[pymodule]\nfn mymod(m: &Bound<'_, PyModule>) -> PyResult<()> {\n    m.add_function(wrap_pyfunction!(scale, m)?)?;\n    m.add_function(wrap_pyfunction!(renamed, m)?)?;\n    Ok(())\n}\n",
+    "mymod.py": "import mymod\n\ndef scale(value):\n    return mymod.scale(value)\n\ndef different(value):\n    return mymod.different(value)\n",
+  });
+  const storageDir = join(root, "cache");
+  const first = await analyze(root, { storageDir });
+  const bridgeEdges = first.graph.edges.filter((edge) => edge.source === "pyo3");
+  const pythonScale = first.graph.nodes.find((node) => node.lang === "py" && node.qualname === "mymod.scale")!;
+  const pythonDifferent = first.graph.nodes.find((node) => node.lang === "py" && node.qualname === "mymod.different")!;
+  const rustScale = first.graph.nodes.find((node) => node.lang === "rs" && node.name === "scale")!;
+  const rustRenamed = first.graph.nodes.find((node) => node.lang === "rs" && node.name === "renamed")!;
+  assert.equal(rustScale.boundary, "pyo3");
+  assert.equal(rustRenamed.boundary, "pyo3");
+  assert.ok(bridgeEdges.some((edge) => edge.from === pythonScale.id && edge.to === rustScale.id && edge.confidence === "exact"));
+  assert.ok(bridgeEdges.some((edge) => edge.from === pythonDifferent.id && edge.to === rustRenamed.id && edge.confidence === "exact"));
+  assert.equal(first.graph.failures?.filter((failure) => failure.stage === "rust-analyzer").length, 0);
+
+  const second = await analyze(root, { storageDir });
+  assert.equal(second.cache.misses, 0);
+  assert.deepEqual(second.graph.edges.filter((edge) => edge.source === "pyo3"), bridgeEdges);
+});

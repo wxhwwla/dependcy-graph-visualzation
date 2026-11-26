@@ -7,13 +7,15 @@ import type { CargoTarget, CargoWorkspace } from "./cargo";
 import { detectRustAnalyzerRuntime, RustAnalyzerClient } from "./rust-analyzer";
 import { buildRustEdges, buildRustNodes, normalizeRustOutgoingCalls, type RustOutgoingCalls } from "./rust-ir";
 import type { PyrightSymbol } from "./pyright";
+import { annotatePyO3Exports, extractPyO3Exports, type PyO3Exports } from "./pyo3";
 
-export const RUST_EXTRACTOR_VERSION = "m2-rust-ir-1";
+export const RUST_EXTRACTOR_VERSION = "m2-pyo3-2";
 
 export interface RustFileResult {
   relpath: string;
   symbols: PyrightSymbol[];
   functionCalls: RustOutgoingCalls[];
+  pyo3Exports: PyO3Exports;
   analysisError: { message: string; line: number } | null;
 }
 
@@ -91,6 +93,7 @@ function failedResult(file: DiscoveredFile, error: unknown): RustFileResult {
     relpath: file.relpath,
     symbols: [],
     functionCalls: [],
+    pyo3Exports: { functions: [], modules: [] },
     analysisError: { message: error instanceof Error ? error.message : String(error), line: 1 },
   };
 }
@@ -149,6 +152,7 @@ export async function analyzeRustWorkspace(
             relpath: item.file.relpath,
             symbols,
             functionCalls: normalizeRustOutgoingCalls(root, functionCalls),
+            pyo3Exports: extractPyO3Exports(contents, symbols),
             analysisError: null,
           };
           if (options.useCache) {
@@ -180,7 +184,10 @@ export async function analyzeRustWorkspace(
 
   const records = files.map((file) => ({ file, result: results.get(file.relpath)! }));
   const modules = records.map(({ file, result }) => rustModule(file, cargo, Boolean(result.analysisError)));
-  const functions = records.flatMap(({ file, result }) => buildRustNodes(rustModule(file, cargo, false), result.symbols));
+  const functions = records.flatMap(({ file, result }) => {
+    const module = rustModule(file, cargo, false);
+    return annotatePyO3Exports(buildRustNodes(module, result.symbols), result.pyo3Exports, module.unit.replaceAll("-", "_"));
+  });
   const externalNodes: DepGraphNode[] = [];
   const edges: DepGraphEdge[] = [];
   for (const { file, result } of records) {

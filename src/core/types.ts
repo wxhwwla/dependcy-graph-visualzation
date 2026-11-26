@@ -26,6 +26,7 @@ export interface DepGraphNode {
   exported: boolean;
   entry: boolean;
   boundary: "pyo3" | "pybind11" | "extern_c" | "ctypes" | "cffi" | null;
+  pythonExport?: { module: string; name: string };
 }
 
 export interface DepGraphEdge {

@@ -16,6 +16,7 @@ import {
 import { buildPythonDependencyGraph } from "../extractors/python-graph";
 import { buildFunctionEdges, buildFunctionNodes } from "../extractors/python-functions";
 import { detectPyrightRuntime, PyrightClient, type PyrightSymbol } from "../extractors/pyright";
+import { resolvePyO3Bridges } from "../extractors/pyo3";
 
 interface PendingFile {
   file: DiscoveredFile;
@@ -215,7 +216,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       : null;
     if (rust) {
       graph.nodes.push(...rust.nodes);
-      graph.edges.push(...rust.edges);
+      graph.edges.push(...rust.edges, ...resolvePyO3Bridges(functionNodes, rust.nodes));
       cacheHits += rust.cacheHits;
       graph.parameters.rustAnalyzerVersion = rust.analyzerVersion;
       graph.parameters.rustExtractorVersion = RUST_EXTRACTOR_VERSION;
