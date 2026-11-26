@@ -11,9 +11,18 @@ interface LspOptions {
   signal?: AbortSignal;
 }
 
+interface NotificationWaiter {
+  method: string;
+  predicate: (params: unknown) => boolean;
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class LspClient {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly pending = new Map<number, PendingRequest>();
+  private readonly notificationWaiters = new Map<number, NotificationWaiter>();
   private readonly timeoutMs: number;
   private readonly closePromise: Promise<void>;
   private buffer = Buffer.alloc(0);
@@ -21,6 +30,10 @@ export class LspClient {
   private stderr = "";
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
+
+  get stderrTail(): string {
+    return this.stderr;
+  }
 
   constructor(command: string, args: string[], options: LspOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 30_000;
@@ -91,6 +104,24 @@ export class LspClient {
     this.send({ method, params });
   }
 
+  waitForNotification<T>(method: string, predicate: (params: T) => boolean): Promise<T> {
+    if (this.disposed) return Promise.reject(new Error("LSP 客户端已关闭"));
+    const id = ++this.nextId;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.notificationWaiters.delete(id)) return;
+        reject(new Error(`LSP 通知等待超时: ${method} (${this.timeoutMs} ms)`));
+      }, this.timeoutMs);
+      this.notificationWaiters.set(id, {
+        method,
+        predicate: predicate as (params: unknown) => boolean,
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+      });
+    });
+  }
+
   private read(chunk: Buffer): void {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     if (this.buffer.length > 64 * 1024 * 1024) {
@@ -134,7 +165,23 @@ export class LspClient {
       this.handleServerRequest(message.id, message.method, message.params);
       return;
     }
-    if (message.id === undefined) return;
+    if (message.id === undefined) {
+      if (!message.method) return;
+      for (const [id, waiter] of this.notificationWaiters) {
+        if (waiter.method !== message.method) continue;
+        try {
+          if (!waiter.predicate(message.params)) continue;
+          clearTimeout(waiter.timer);
+          this.notificationWaiters.delete(id);
+          waiter.resolve(message.params);
+        } catch (error) {
+          clearTimeout(waiter.timer);
+          this.notificationWaiters.delete(id);
+          waiter.reject(error as Error);
+        }
+      }
+      return;
+    }
     const pending = this.pending.get(message.id);
     if (!pending) return;
     this.pending.delete(message.id);
@@ -169,6 +216,11 @@ export class LspClient {
       pending.reject(error);
     }
     this.pending.clear();
+    for (const waiter of this.notificationWaiters.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    this.notificationWaiters.clear();
   }
 
   async dispose(): Promise<void> {
