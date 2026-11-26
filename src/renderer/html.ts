@@ -31,11 +31,11 @@ export function renderOfflineHtml(graph: DependencyGraph): string {
 </style>
 </head>
 <body>
-<header id="header"><h1>模块与函数依赖图 · M1</h1><div id="summary">正在解压图数据…</div><div id="host-actions"></div></header>
+<header id="header"><h1>模块与函数依赖图 · ${graph.milestone}</h1><div id="summary">正在解压图数据…</div><div id="host-actions"></div></header>
 <div id="toolbar"><button id="collapse-all">全部收起</button><button id="expand-depth">展开到</button><input id="depth" type="number" min="1" max="12" value="6" aria-label="展开层级"><button id="expand-all">展开全部</button><button id="cancel" hidden>中断</button><span id="progress-text"></span><span class="spacer"></span><button id="fullscreen">全屏</button></div>
 <main id="layout">
-<section class="panel"><section id="viewport"><svg id="graph" role="img" aria-label="Python 模块依赖图"></svg></section></section>
-<section class="panel" id="call-panel"><div class="panel-toolbar"><button id="call-collapse">收起</button><button id="call-expand-depth">展开到</button><input id="call-depth" type="number" min="1" max="12" value="6" aria-label="调用树展开层级"><button id="call-expand-all">全部</button><input id="call-filter" placeholder="过滤调用树" aria-label="过滤调用树"><button id="call-filter-next">下一处</button><span id="call-progress"></span></div><section id="call-viewport"><svg id="call-graph" role="img" aria-label="Python 函数调用树"></svg></section></section>
+<section class="panel"><section id="viewport"><svg id="graph" role="img" aria-label="项目模块依赖图"></svg></section></section>
+<section class="panel" id="call-panel"><div class="panel-toolbar"><button id="call-collapse">收起</button><button id="call-expand-depth">展开到</button><input id="call-depth" type="number" min="1" max="12" value="6" aria-label="调用树展开层级"><button id="call-expand-all">全部</button><input id="call-filter" placeholder="过滤调用树" aria-label="过滤调用树"><button id="call-filter-next">下一处</button><span id="call-progress"></span></div><section id="call-viewport"><svg id="call-graph" role="img" aria-label="项目函数调用树"></svg></section></section>
 <aside id="sidebar"><input id="global-search" placeholder="搜索模块 / 类型 / 函数（Ctrl+K）" aria-label="全局搜索"><div id="search-results"></div><div id="granularity"><button id="granularity-function" class="active">函数级</button><button id="granularity-module">模块级</button><button id="toggle-possible">隐藏可能边</button><button id="toggle-heuristic">显示启发式边</button></div><h2 id="detail-title">函数详情</h2><div id="detail-path">双击函数或点击搜索结果</div><div id="detail-meta"></div><div class="detail-columns"><section><h3>上游</h3><ul id="upstream-list" class="detail-list"></ul></section><section><h3>下游</h3><ul id="downstream-list" class="detail-list"></ul></section></div><h2 id="module-title">外部依赖</h2><div id="module-path">单击模块查看其外部依赖</div><button id="open-location" class="link-button" hidden>打开源码位置</button><h3>当前模块的外部包</h3><ul id="external-list"></ul><p id="external-empty" class="empty">尚未选择模块</p></aside>
 </main>
 <div id="error" hidden></div>

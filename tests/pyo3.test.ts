@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { packDependencyGraph } from "../src/core/pack";
+import { renderOfflineHtml } from "../src/renderer/html";
 import type { DependencyGraph, DepGraphNode } from "../src/core/types";
 import { annotatePyO3Exports, extractPyO3Exports, resolvePyO3Bridges } from "../src/extractors/pyo3";
 import type { PyrightSymbol } from "../src/extractors/pyright";
@@ -97,4 +98,11 @@ test("打包与解码保留语言和 PyO3 边界", () => {
   assert.equal(decoded.edges[0].source, "pyo3");
   assert.equal(formatNodeLanguage(decoded.nodes[0]), "Python");
   assert.equal(formatNodeLanguage(decoded.nodes[1]), "Rust · PyO3 边界");
+});
+
+
+test("HTML 标题使用当前 M2 阶段", () => {
+  const html = renderOfflineHtml(graph([], []));
+  assert.match(html, /<h1>模块与函数依赖图 · M2<\/h1>/);
+  assert.doesNotMatch(html, /<h1>模块与函数依赖图 · M1<\/h1>/);
 });
