@@ -38,6 +38,7 @@ export class FileAstCache {
         relpath: record.relpath,
         imports: record.imports,
         references: record.references ?? [],
+        signatures: record.signatures ?? {},
         functionSymbols: record.functionSymbols ?? [],
         functionCalls: record.functionCalls ?? [],
         analysisError: record.analysisError ?? null,
@@ -73,6 +74,7 @@ export interface FileAstResultView {
   relpath: CachedFileAst["relpath"];
   imports: CachedFileAst["imports"];
   references: CachedFileAst["references"];
+  signatures: CachedFileAst["signatures"];
   functionSymbols: CachedFileAst["functionSymbols"];
   functionCalls: CachedFileAst["functionCalls"];
   analysisError: CachedFileAst["analysisError"];

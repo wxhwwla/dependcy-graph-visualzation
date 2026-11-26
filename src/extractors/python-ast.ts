@@ -3,7 +3,7 @@ import type { DiscoveredFile } from "../core/discovery";
 import type { FileOutgoingCalls } from "./python-functions";
 import type { PyrightSymbol } from "./pyright";
 
-export const PYTHON_EXTRACTOR_VERSION = "m1-python-ast-2";
+export const PYTHON_EXTRACTOR_VERSION = "m1-python-ast-3";
 
 export interface AstImportName {
   name: string;
@@ -35,6 +35,7 @@ export interface FileAstResult {
   relpath: string;
   imports: AstImport[];
   references: AstReference[];
+  signatures?: Record<number, string>;
   functionSymbols?: PyrightSymbol[];
   functionCalls?: FileOutgoingCalls[];
   analysisError?: AstFailure | null;
@@ -164,14 +165,19 @@ def contains_main_guard(test):
 
 for item in payload["files"]:
     relpath = item["relpath"]
-    record = {"relpath": relpath, "imports": [], "references": [], "entry": relpath.replace("\\", "/").endswith("/__main__.py") or relpath == "__main__.py", "mainGuard": False, "error": None}
+    record = {"relpath": relpath, "imports": [], "references": [], "signatures": {}, "entry": relpath.replace("\\", "/").endswith("/__main__.py") or relpath == "__main__.py", "mainGuard": False, "error": None}
     try:
         with open(item["absolutePath"], "rb") as source_file:
             source = source_file.read()
         tree = ast.parse(source, filename=relpath)
         ReferenceVisitor(tree, record["references"]).visit(tree)
         for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                signature = f"({ast.unparse(node.args)})"
+                if node.returns is not None:
+                    signature += f" -> {ast.unparse(node.returns)}"
+                record["signatures"][str(node.lineno)] = signature
+            elif isinstance(node, ast.Import):
                 record["imports"].append({
                     "kind": "import",
                     "module": None,

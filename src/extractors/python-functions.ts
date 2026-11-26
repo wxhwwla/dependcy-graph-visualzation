@@ -17,7 +17,11 @@ function symbolKind(kind: number): "function" | "method" | "type" | null {
   return null;
 }
 
-export function buildFunctionNodes(module: DepGraphNode, symbols: PyrightSymbol[]): DepGraphNode[] {
+export function buildFunctionNodes(
+  module: DepGraphNode,
+  symbols: PyrightSymbol[],
+  signatures: Record<number, string> = {},
+): DepGraphNode[] {
   const nodes: DepGraphNode[] = [];
   const visit = (symbol: PyrightSymbol, parents: string[], ownerType: string | null): void => {
     const kind = symbolKind(symbol.kind);
@@ -30,7 +34,7 @@ export function buildFunctionNodes(module: DepGraphNode, symbols: PyrightSymbol[
         kind,
         name: symbol.name,
         qualname: `${module.qualname}.${path.join(".")}`,
-        signature: symbol.detail ?? "",
+        signature: signatures[startLine] ?? symbol.detail ?? "",
         unit: module.unit,
         owner_type: kind === "method" ? ownerType : null,
         file: module.file,

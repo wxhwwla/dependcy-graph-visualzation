@@ -207,6 +207,8 @@ test("M1 生成函数调用边并按文件增量缓存", async () => {
   const helper = first.graph.nodes.find((node) => node.name === "helper" && node.kind === "function")!;
   assert.ok(first.graph.edges.some((edge) => edge.from === run.id && edge.to === helper.id && edge.kind === "call"));
   assert.equal(first.graph.stats.functions, 2);
+  assert.equal(first.graph.stats.edges, first.graph.edges.length);
+  assert.equal(run.signature, "()");
 
   const second = await analyze(root, { storageDir });
   assert.equal(second.cache.hits, 2);

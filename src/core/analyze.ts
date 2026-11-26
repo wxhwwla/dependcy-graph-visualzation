@@ -165,7 +165,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       .map((node) => [node.file, node]));
     const functionNodes = records.flatMap((record) => {
       const module = moduleByFile.get(record.file.relpath);
-      return module ? buildFunctionNodes(module, record.ast.functionSymbols ?? []) : [];
+      return module ? buildFunctionNodes(module, record.ast.functionSymbols ?? [], record.ast.signatures) : [];
     });
     graph.nodes.push(...functionNodes);
     for (const record of records) {
@@ -186,6 +186,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     });
     graph.milestone = "M1";
     graph.stats.functions = functionNodes.filter((node) => node.kind === "function" || node.kind === "method" || node.kind === "lambda").length;
+    graph.stats.edges = graph.edges.length;
     graph.stats.calls = graph.edges.filter((edge) => edge.kind === "call").length;
     graph.stats.failed = records.filter((record) => record.ast.error || record.ast.analysisError).length;
     graph.stats.edgeCoverage = graph.edges.length === 0
