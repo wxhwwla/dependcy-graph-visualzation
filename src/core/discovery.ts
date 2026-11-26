@@ -44,7 +44,7 @@ export function isSupportedPythonFile(relpath: string): boolean {
   return extension === ".py" || extension === ".pyi";
 }
 
-export function discoverPythonFiles(rootInput: string): DiscoveredFile[] {
+function discoverFiles(rootInput: string, supported: (relpath: string) => boolean): DiscoveredFile[] {
   const root = resolve(rootInput);
   if (!statSync(root).isDirectory()) {
     throw new Error(`输入路径不是目录: ${root}`);
@@ -58,19 +58,23 @@ export function discoverPythonFiles(rootInput: string): DiscoveredFile[] {
       if (entry.isSymbolicLink()) continue;
       const absolutePath = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (!isExcludedDirectory(entry.name)) {
-          visit(absolutePath);
-        }
+        if (!isExcludedDirectory(entry.name)) visit(absolutePath);
         continue;
       }
       if (!entry.isFile()) continue;
       const relpath = toPosixPath(absolutePath.slice(root.length + 1));
-      if (!isExcludedFile(relpath) && isSupportedPythonFile(relpath)) {
-        files.push({ absolutePath, relpath });
-      }
+      if (!isExcludedFile(relpath) && supported(relpath)) files.push({ absolutePath, relpath });
     }
   };
 
   visit(root);
   return files.sort((left, right) => left.relpath.localeCompare(right.relpath));
+}
+
+export function discoverPythonFiles(rootInput: string): DiscoveredFile[] {
+  return discoverFiles(rootInput, isSupportedPythonFile);
+}
+
+export function discoverRustFiles(rootInput: string): DiscoveredFile[] {
+  return discoverFiles(rootInput, (relpath) => extname(relpath) === ".rs");
 }

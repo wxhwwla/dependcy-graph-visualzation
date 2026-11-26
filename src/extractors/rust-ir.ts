@@ -7,6 +7,7 @@ import type { OutgoingCall, PyrightSymbol } from "./pyright";
 export interface RustOutgoingCalls {
   source: PyrightSymbol;
   calls: OutgoingCall[];
+  fromCache?: boolean;
 }
 
 function symbolKind(kind: number): "function" | "method" | "type" | null {
@@ -60,9 +61,25 @@ export function buildRustNodes(module: DepGraphNode, symbols: PyrightSymbol[]): 
 }
 
 function targetFile(uri: string, root: string, fallback: string): string | null {
+  if (uri === "external:") return null;
+  if (uri.startsWith("project:")) return uri.slice("project:".length);
   const path = relative(resolve(root), fileURLToPath(uri));
   if (path === ".." || path.startsWith("../") || path.startsWith("..\\") || isAbsolute(path)) return null;
   return toPosixPath(path) || fallback;
+}
+
+export function normalizeRustOutgoingCalls(root: string, records: RustOutgoingCalls[]): RustOutgoingCalls[] {
+  return records.map((record) => ({
+    source: record.source,
+    calls: record.calls.map((call) => {
+      const path = relative(resolve(root), fileURLToPath(call.to.uri));
+      const external = path === ".." || path.startsWith("../") || path.startsWith("..\\") || isAbsolute(path);
+      return {
+        ...call,
+        to: { ...call.to, uri: external ? "external:" : `project:${toPosixPath(path)}` },
+      };
+    }),
+  }));
 }
 
 function externalNode(name: string): DepGraphNode {
@@ -113,7 +130,7 @@ export function buildRustEdges(
       const sameFile = file === null ? [] : nodes.filter((node) => node.file === file && node.kind !== "type" && node.name === call.to.name);
       const renamed = file === null ? [] : nodes.filter((node) => node.kind !== "type" && node.name === call.to.name);
       let targets = direct ? [direct] : sameFile.length > 0 ? sameFile : renamed;
-      let confidence: "exact" | "possible" = direct ? "exact" : "possible";
+      let confidence: "exact" | "possible" = direct || (record.fromCache === true && sameFile.length === 1) ? "exact" : "possible";
       if (targets.length > 1) confidence = "possible";
       if (targets.length === 0) {
         let external = externalNodes.find((node) => node.name === call.to.name);

@@ -19,6 +19,7 @@ interface ResultMeta {
   storage?: string;
   python?: string;
   pyright?: string;
+  rustAnalyzer?: string;
   noCache?: boolean;
   nodes?: number;
   edges?: number;
@@ -161,6 +162,7 @@ export class DepgraphToolView extends Component<ToolViewProps, ToolViewState> {
         storage: meta.storage,
         python: meta.python,
         pyright: meta.pyright,
+        rust_analyzer: meta.rustAnalyzer,
         no_cache: meta.noCache,
       }, signal) as { id?: string };
       if (signal.aborted) return;

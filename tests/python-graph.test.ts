@@ -193,7 +193,7 @@ test(".pyi 包根支持相对导入", async () => {
 });
 
 
-test("M1 生成函数调用边并按文件增量缓存", async () => {
+test("M2 保留 Python 函数调用边并按文件增量缓存", async () => {
   const root = await createFixture("m1-functions");
   fixtures.push(root);
   await writeFixtureFiles(root, {
@@ -202,7 +202,7 @@ test("M1 生成函数调用边并按文件增量缓存", async () => {
   });
   const storageDir = join(root, "storage");
   const first = await analyze(root, { storageDir });
-  assert.equal(first.graph.milestone, "M1");
+  assert.equal(first.graph.milestone, "M2");
   const run = first.graph.nodes.find((node) => node.name === "run" && node.kind === "function")!;
   const helper = first.graph.nodes.find((node) => node.name === "helper" && node.kind === "function")!;
   assert.ok(first.graph.edges.some((edge) => edge.from === run.id && edge.to === helper.id && edge.kind === "call"));

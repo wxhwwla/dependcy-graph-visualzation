@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { apply as applyHost } from "../src/host/dsh/index";
+import { apply as applyHost, createDepgraphTool } from "../src/host/dsh/index";
 import { apply as applyClient, DepgraphToolView } from "../src/host/dsh/client";
 import type { AnalyzeProgress } from "../src/core/types";
 import { createFixture, removeFixture, writeFixtureFiles } from "./helpers";
@@ -230,4 +230,47 @@ test("工具卡片卸载会中止重建状态轮询", async () => {
   await pending;
   assert.equal(statusSignal?.aborted, true);
   assert.equal(statusCalls, 1);
+});
+
+
+test("dsh Rust 参数进入工具与重建快照", async () => {
+  const tool = createDepgraphTool() as {
+    parameters: { properties: Record<string, unknown> };
+    output: { presentationMeta: (args: Record<string, unknown>, value: Record<string, unknown>) => Record<string, unknown> };
+  };
+  assert.ok(tool.parameters.properties.rust_analyzer);
+  const meta = tool.output.presentationMeta(
+    { root: "/project", out: "/output/graph.html", storage: "/output/cache", rust_analyzer: "custom-rust-analyzer" },
+    { html: "<html>rust</html>", path: "/output/graph.html", root: "/project", storageDir: "/output/cache", logFile: "/output/cache/log", nodes: 1, edges: 1, entries: 0, durationMs: 1 },
+  );
+  assert.equal(meta.rustAnalyzer, "custom-rust-analyzer");
+
+  runtime.window = {};
+  let rebuildArgs: unknown;
+  applyClient({
+    slots: { inject: () => undefined, register: () => undefined },
+    connection: {
+      rpc: {
+        async call(channel: string, endpoint: string, payload: unknown): Promise<{ ok: true; value: unknown }> {
+          assert.equal(channel, "/api");
+          if (endpoint === "depgraph-rebuild-start") {
+            rebuildArgs = payload;
+            return { ok: true, value: { id: "rust-job" } };
+          }
+          return { ok: true, value: { events: [], cursor: 0, done: true, result: meta, error: null } };
+        },
+      },
+    },
+  });
+  const view = mount({ result: { meta } });
+  for await (const event of Object.values(registry())[0].rebuild!()) void event;
+  assert.deepEqual(rebuildArgs, {
+    root: "/project",
+    out: "/output/graph.html",
+    storage: "/output/cache",
+    python: undefined,
+    pyright: undefined,
+    rust_analyzer: "custom-rust-analyzer",
+    no_cache: undefined,
+  });
 });

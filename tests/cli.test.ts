@@ -48,3 +48,14 @@ test("CLI help 不创建文件", async () => {
   assert.equal(code, 0);
   assert.match(messages.join("\n"), /depgraph gen/);
 });
+
+
+test("CLI 接受 rust-analyzer 路径选项", async () => {
+  const errors: string[] = [];
+  const code = await runCli(["gen", "--rust-analyzer"], {
+    log: () => undefined,
+    error: (message) => errors.push(message),
+  });
+  assert.equal(code, 1);
+  assert.match(errors[0], /--rust-analyzer 需要一个路径参数/);
+});

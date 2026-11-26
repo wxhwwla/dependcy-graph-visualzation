@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { discoverPythonFiles, type DiscoveredFile } from "./discovery";
+import { discoverPythonFiles, discoverRustFiles, type DiscoveredFile } from "./discovery";
 import { renderOfflineHtml } from "../renderer/html";
 import { BuildLogger, FileAstCache } from "./storage";
-import type { AnalyzeOptions, AnalyzeResult } from "./types";
+import type { AnalysisFailure, AnalyzeOptions, AnalyzeResult } from "./types";
+import { discoverCargoWorkspace, type CargoWorkspace } from "../extractors/cargo";
+import { analyzeRustWorkspace, RUST_EXTRACTOR_VERSION } from "../extractors/rust-analysis";
 import {
   detectPythonRuntime,
   extractPythonAst,
@@ -50,20 +52,34 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
 
   try {
     const files = discoverPythonFiles(root);
-    if (files.length === 0) throw new Error(`未发现 Python 源文件: ${root}`);
+    let cargo: CargoWorkspace | null = null;
+    const cargoFailures: AnalysisFailure[] = [];
+    try {
+      cargo = await discoverCargoWorkspace(root);
+      if (cargo?.targets.length === 0) {
+        cargoFailures.push({ file: "Cargo.toml", line: 1, message: "Cargo workspace 没有 Rust target", stage: "cargo" });
+        cargo = null;
+      }
+    } catch (error) {
+      cargoFailures.push({ file: "Cargo.toml", line: 1, message: error instanceof Error ? error.message : String(error), stage: "cargo" });
+    }
+    const rustFiles = cargo ? discoverRustFiles(root) : [];
+    if (files.length === 0 && rustFiles.length === 0) throw new Error(`未发现 Python 或 Rust 源文件: ${root}`);
 
     logger = await BuildLogger.create(storageDir, options.verbose, options.onLog);
     logger.info(`开始分析 ${root}`);
     logger.info(`存储目录 ${storageDir}`);
-    options.onProgress?.({ type: "start", root, files: files.length });
+    options.onProgress?.({ type: "start", root, files: files.length + rustFiles.length });
 
-    const runtime = await detectPythonRuntime(options.pythonExecutable, options.signal);
-    const pyrightRuntime = await detectPyrightRuntime(options.pyrightExecutable, options.pyrightArgs);
-    pyright = await PyrightClient.create(root, pyrightRuntime, { signal: options.signal });
-    pyrightRuntime.version = pyright.version;
-    logger.info(`Python AST 握手成功 · Python ${runtime.version} · ${runtime.executable}`);
-    logger.info(`pyright LSP 握手成功 · ${pyright.version} · ${pyrightRuntime.executable}`);
-    logger.info(`发现 ${files.length} 个 Python 文件`);
+    const runtime = files.length > 0 ? await detectPythonRuntime(options.pythonExecutable, options.signal) : null;
+    const pyrightRuntime = files.length > 0 ? await detectPyrightRuntime(options.pyrightExecutable, options.pyrightArgs) : null;
+    if (runtime && pyrightRuntime) {
+      pyright = await PyrightClient.create(root, pyrightRuntime, { signal: options.signal });
+      pyrightRuntime.version = pyright.version;
+      logger.info(`Python AST 握手成功 · Python ${runtime.version} · ${runtime.executable}`);
+      logger.info(`pyright LSP 握手成功 · ${pyright.version} · ${pyrightRuntime.executable}`);
+      logger.info(`发现 ${files.length} 个 Python 文件`);
+    }
 
     const cache = new FileAstCache(storageDir);
     if (useCache) await cache.initialize();
@@ -76,12 +92,12 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       const contents = await readFile(file.absolutePath);
       const contentHash = createHash("sha256").update(contents).digest("hex");
       const cached = useCache
-        ? await cache.read(contentHash, PYTHON_EXTRACTOR_VERSION, runtime.version, pyrightRuntime.version)
+        ? await cache.read(contentHash, PYTHON_EXTRACTOR_VERSION, runtime!.version, pyrightRuntime!.version)
         : null;
       if (cached) {
         cacheHits += 1;
         astByPath.set(file.relpath, rehydrateCachedAst(file, cached));
-        options.onProgress?.({ type: "file", file: file.relpath, index: index + 1, total: files.length, cached: true });
+        options.onProgress?.({ type: "file", file: file.relpath, index: index + 1, total: files.length + rustFiles.length, cached: true });
       } else {
         pending.push({ file, contentHash, index });
       }
@@ -91,7 +107,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     const chunkSize = 100;
     for (let offset = 0; offset < pending.length; offset += chunkSize) {
       const chunk = pending.slice(offset, offset + chunkSize);
-      const extracted = await extractPythonAst(runtime, chunk.map((item) => item.file), options.signal);
+      const extracted = await extractPythonAst(runtime!, chunk.map((item) => item.file), options.signal);
       for (const [chunkIndex, ast] of extracted.entries()) {
         const item = chunk[chunkIndex];
         astByPath.set(item.file.relpath, ast);
@@ -101,7 +117,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     }
 
     const initialRecords = files.map((file) => ({ file, ast: astByPath.get(file.relpath)! }));
-    if (initialRecords.every((record) => record.ast.error)) {
+    if (initialRecords.length > 0 && rustFiles.length === 0 && initialRecords.every((record) => record.ast.error)) {
       throw new Error("全部 Python 文件解析失败，已中止生成");
     }
 
@@ -137,7 +153,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
             ...ast,
             contentHash: item.contentHash,
             extractorVersion: PYTHON_EXTRACTOR_VERSION,
-            pythonVersion: runtime.version,
+            pythonVersion: runtime!.version,
             pyrightVersion: activePyright.version,
           });
         }
@@ -153,7 +169,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     }
 
     const analyzable = files.map((file) => astByPath.get(file.relpath)!).filter((ast) => !ast.error);
-    if (analyzable.length > 0 && analyzable.every((ast) => ast.analysisError)) {
+    if (analyzable.length > 0 && rustFiles.length === 0 && analyzable.every((ast) => ast.analysisError)) {
       throw new Error("全部 Python 文件函数分析失败，已中止生成");
     }
 
@@ -162,7 +178,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       if (!ast) throw new Error(`缺少 AST 结果: ${file.relpath}`);
       return { file, ast };
     });
-    const graph = buildPythonDependencyGraph(root, records, runtime.version);
+    const graph = buildPythonDependencyGraph(root, records, runtime?.version ?? "");
     const moduleByFile = new Map(graph.nodes
       .filter((node) => node.kind === "module" || node.kind === "package")
       .map((node) => [node.file, node]));
@@ -184,25 +200,59 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       ));
     }
     graph.nodes.push(...functionNodes, ...externalFunctionNodes);
+    const rust = cargo && rustFiles.length > 0
+      ? await analyzeRustWorkspace(root, cargo, {
+        storageDir,
+        useCache,
+        progressOffset: files.length,
+        progressTotal: files.length + rustFiles.length,
+        rustAnalyzerExecutable: options.rustAnalyzerExecutable,
+        rustAnalyzerArgs: options.rustAnalyzerArgs,
+        signal: options.signal,
+        onProgress: options.onProgress,
+        onLog: (message) => logger!.info(message),
+      })
+      : null;
+    if (rust) {
+      graph.nodes.push(...rust.nodes);
+      graph.edges.push(...rust.edges);
+      cacheHits += rust.cacheHits;
+      graph.parameters.rustAnalyzerVersion = rust.analyzerVersion;
+      graph.parameters.rustExtractorVersion = RUST_EXTRACTOR_VERSION;
+    }
     graph.nodes.sort((left, right) => left.id.localeCompare(right.id));
     graph.edges.sort((left, right) => {
       const siteOrder = (left.site?.file ?? "").localeCompare(right.site?.file ?? "");
       return siteOrder || (left.site?.line ?? 0) - (right.site?.line ?? 0) || left.to.localeCompare(right.to);
     });
-    graph.milestone = "M1";
-    graph.stats.functions = functionNodes.filter((node) => node.kind === "function" || node.kind === "method" || node.kind === "lambda").length;
+    graph.milestone = "M2";
+    const pythonFailed = records.filter((record) => record.ast.error || record.ast.analysisError).length;
+    const analyzedFiles = files.length + (rust?.files ?? 0);
+    if (rust && pythonFailed === files.length && rust.failures.length === rust.files) {
+      throw new Error("全部文件分析失败，已中止生成");
+    }
+    graph.stats.functions = functionNodes.filter((node) => node.kind === "function" || node.kind === "method" || node.kind === "lambda").length
+      + (rust?.nodes.filter((node) => node.kind === "function" || node.kind === "method").length ?? 0);
     graph.stats.edges = graph.edges.length;
     graph.stats.calls = graph.edges.filter((edge) => edge.kind === "call").length;
-    graph.stats.failed = records.filter((record) => record.ast.error || record.ast.analysisError).length;
-    graph.failures = [];
+    graph.stats.failed = pythonFailed + (rust?.failures.length ?? 0) + cargoFailures.length;
+    graph.stats.files = analyzedFiles;
+    graph.stats.modules += rust?.nodes.filter((node) => node.kind === "module").length ?? 0;
+    graph.stats.packages += cargo ? new Set(cargo.targets.map((target) => target.crateName)).size : 0;
+    graph.stats.entries += rust?.nodes.filter((node) => node.entry).length ?? 0;
+    graph.stats.parsedCoverage = analyzedFiles === 0 ? 0 : Math.round(
+      ((files.length - pythonFailed + (rust ? rust.files - rust.failures.length : 0)) / analyzedFiles) * 100,
+    );
+    graph.failures = [...cargoFailures];
     for (const record of records) {
       if (record.ast.error) graph.failures.push({ file: record.file.relpath, ...record.ast.error, stage: "ast" });
       if (record.ast.analysisError) graph.failures.push({ file: record.file.relpath, ...record.ast.analysisError, stage: "pyright" });
     }
+    graph.failures.push(...(rust?.failures ?? []));
     graph.stats.edgeCoverage = graph.edges.length === 0
       ? 0
       : Math.round((graph.edges.filter((edge) => edge.confidence === "exact").length / graph.edges.length) * 100);
-    graph.parameters.pyrightVersion = pyrightRuntime.version;
+    if (pyrightRuntime) graph.parameters.pyrightVersion = pyrightRuntime.version;
 
     const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
     for (const edge of graph.edges) {
@@ -219,7 +269,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     }
 
     const durationMs = Date.now() - startedAt;
-    logger.info(`生成完成 · 节点 ${graph.nodes.length} · 边 ${graph.edges.length} · 函数 ${graph.stats.functions} · 入口 ${graph.stats.entries} · 失败 ${graph.stats.failed} · 文件解析率 ${graph.stats.parsedCoverage}% · 边确定率 ${graph.stats.edgeCoverage}% · 缓存命中 ${cacheHits}/${files.length} · 耗时 ${durationMs} ms`);
+    logger.info(`生成完成 · 节点 ${graph.nodes.length} · 边 ${graph.edges.length} · 函数 ${graph.stats.functions} · 入口 ${graph.stats.entries} · 失败 ${graph.stats.failed} · 文件解析率 ${graph.stats.parsedCoverage}% · 边确定率 ${graph.stats.edgeCoverage}% · 缓存命中 ${cacheHits}/${analyzedFiles} · 耗时 ${durationMs} ms`);
     if (outFile) logger.info(`HTML ${outFile}`);
     options.onProgress?.({ type: "complete", nodes: graph.nodes.length, edges: graph.edges.length, durationMs });
 
@@ -230,7 +280,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       storageDir,
       logFile: logger.file,
       durationMs,
-      cache: { hits: cacheHits, misses: files.length - cacheHits },
+      cache: { hits: cacheHits, misses: analyzedFiles - cacheHits },
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

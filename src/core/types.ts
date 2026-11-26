@@ -74,19 +74,28 @@ export interface GraphStats {
   calls?: number;
 }
 
+export interface AnalysisFailure {
+  file: string;
+  line: number;
+  message: string;
+  stage: "ast" | "pyright" | "cargo" | "rust-analyzer";
+}
+
 export interface DependencyGraph {
   version: 1;
-  milestone: "M0" | "M1";
+  milestone: "M0" | "M1" | "M2";
   root: string;
   rootName: string;
   nodes: DepGraphNode[];
   edges: DepGraphEdge[];
   stats: GraphStats;
-  failures?: Array<{ file: string; line: number; message: string; stage: "ast" | "pyright" }>;
+  failures?: AnalysisFailure[];
   parameters: {
     extractorVersion: string;
     pythonVersion: string;
     pyrightVersion?: string;
+    rustAnalyzerVersion?: string;
+    rustExtractorVersion?: string;
     platform: string;
     defaultDepth: number;
     excludedDirectories: string[];
@@ -105,6 +114,8 @@ export interface AnalyzeOptions {
   pythonExecutable?: string;
   pyrightExecutable?: string;
   pyrightArgs?: string[];
+  rustAnalyzerExecutable?: string;
+  rustAnalyzerArgs?: string[];
   useCache?: boolean;
   signal?: AbortSignal;
   verbose?: boolean;
