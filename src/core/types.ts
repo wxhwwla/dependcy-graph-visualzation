@@ -70,11 +70,13 @@ export interface GraphStats {
   failed: number;
   parsedCoverage: number;
   edgeCoverage: number;
+  functions?: number;
+  calls?: number;
 }
 
 export interface DependencyGraph {
   version: 1;
-  milestone: "M0";
+  milestone: "M0" | "M1";
   root: string;
   rootName: string;
   nodes: DepGraphNode[];

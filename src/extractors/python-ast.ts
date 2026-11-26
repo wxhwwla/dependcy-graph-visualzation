@@ -21,9 +21,18 @@ export interface AstFailure {
   line: number;
 }
 
+export interface AstReference {
+  name: string;
+  line: number;
+  column: number;
+  scope: string[];
+  kind: "value" | "decorator";
+}
+
 export interface FileAstResult {
   relpath: string;
   imports: AstImport[];
+  references: AstReference[];
   entry: boolean;
   mainGuard: boolean;
   error: AstFailure | null;
@@ -45,10 +54,86 @@ interface PythonRuntime {
   version: string;
 }
 
+const REFERENCE_VISITOR = String.raw`
+class ReferenceVisitor(ast.NodeVisitor):
+    def __init__(self, tree, output):
+        self.output = output
+        self.scope = []
+        self.reference_kind = "value"
+        self.call_functions = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+
+    def add(self, node, name):
+        self.output.append({
+            "name": name,
+            "line": node.lineno,
+            "column": node.col_offset,
+            "scope": list(self.scope),
+            "kind": self.reference_kind,
+        })
+
+    def dotted_name(self, node):
+        parts = []
+        current = node
+        while isinstance(current, ast.Attribute):
+            parts.append(current.attr)
+            current = current.value
+        if isinstance(current, ast.Name):
+            parts.append(current.id)
+            return ".".join(reversed(parts))
+        return None
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load) and id(node) not in self.call_functions:
+            self.add(node, node.id)
+
+    def visit_Attribute(self, node):
+        if id(node) in self.call_functions or not isinstance(node.ctx, ast.Load):
+            return
+        name = self.dotted_name(node)
+        if name:
+            self.add(node, name)
+        else:
+            self.generic_visit(node)
+
+    def visit_FunctionDef(self, node):
+        self.visit_function(node)
+
+    def visit_AsyncFunctionDef(self, node):
+        self.visit_function(node)
+
+    def visit_function(self, node):
+        previous_kind = self.reference_kind
+        self.reference_kind = "decorator"
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        self.reference_kind = previous_kind
+        for default in node.args.defaults + [value for value in node.args.kw_defaults if value is not None]:
+            self.visit(default)
+        self.scope.append(node.name)
+        for statement in node.body:
+            self.visit(statement)
+        self.scope.pop()
+
+    def visit_ClassDef(self, node):
+        for decorator in node.decorator_list + node.bases:
+            self.visit(decorator)
+        self.scope.append(node.name)
+        for statement in node.body:
+            self.visit(statement)
+        self.scope.pop()
+
+    def visit_Lambda(self, node):
+        self.scope.append("<lambda>")
+        self.visit(node.body)
+        self.scope.pop()
+`;
+
 const AST_SCRIPT = String.raw`
 import ast
 import json
 import sys
+
+${REFERENCE_VISITOR}
 
 payload = json.load(sys.stdin)
 results = []
@@ -73,11 +158,12 @@ def contains_main_guard(test):
 
 for item in payload["files"]:
     relpath = item["relpath"]
-    record = {"relpath": relpath, "imports": [], "entry": relpath.replace("\\", "/").endswith("/__main__.py") or relpath == "__main__.py", "mainGuard": False, "error": None}
+    record = {"relpath": relpath, "imports": [], "references": [], "entry": relpath.replace("\\", "/").endswith("/__main__.py") or relpath == "__main__.py", "mainGuard": False, "error": None}
     try:
         with open(item["absolutePath"], "rb") as source_file:
             source = source_file.read()
         tree = ast.parse(source, filename=relpath)
+        ReferenceVisitor(tree, record["references"]).visit(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 record["imports"].append({

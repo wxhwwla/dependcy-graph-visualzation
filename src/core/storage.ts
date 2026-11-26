@@ -35,6 +35,7 @@ export class FileAstCache {
       return {
         relpath: record.relpath,
         imports: record.imports,
+        references: record.references ?? [],
         entry: record.entry,
         mainGuard: record.mainGuard,
         error: record.error,
@@ -66,6 +67,7 @@ export class FileAstCache {
 export interface FileAstResultView {
   relpath: CachedFileAst["relpath"];
   imports: CachedFileAst["imports"];
+  references: CachedFileAst["references"];
   entry: CachedFileAst["entry"];
   mainGuard: CachedFileAst["mainGuard"];
   error: CachedFileAst["error"];

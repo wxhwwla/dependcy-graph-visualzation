@@ -152,6 +152,7 @@ test("同一进程并发写相同缓存记录不会竞争临时文件", async ()
       line: 1,
       names: [{ name: "dependency", asname: null }],
     })),
+    references: [],
     entry: false,
     mainGuard: false,
     error: null,
