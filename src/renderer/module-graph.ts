@@ -5,6 +5,8 @@ import {
   type TreeNode,
   type TreeRow,
 } from "./tree-model";
+import { buildFunctionTree, type FunctionTreeResult } from "./function-tree";
+import { buildFunctionDetails, searchGraph } from "./details-model";
 
 interface PackedGraph {
   v: number;
@@ -26,7 +28,7 @@ interface PackedGraph {
   };
   meta: {
     rootName: string;
-    stats: { files: number; modules: number; packages: number; externalPackages: number; edges: number; entries: number; failed: number; parsedCoverage: number; edgeCoverage: number };
+    stats: { files: number; modules: number; packages: number; externalPackages: number; edges: number; entries: number; failed: number; parsedCoverage: number; edgeCoverage: number; functions?: number; calls?: number };
   };
 }
 
@@ -57,6 +59,7 @@ export function decodeGraph(packed: PackedGraph): { nodes: TreeNode[]; edges: Tr
       kind: packed.pools.kinds[Number(row[2])],
       name: packed.pools.names[Number(row[3])],
       qualname: packed.pools.qualnames[Number(row[4])],
+      signature: packed.pools.signatures[Number(row[5])],
       unit: String(packed.units[Number(row[6])]?.[1] ?? ""),
       file: Number(row[7]) >= 0 ? packed.files[Number(row[7])] : "",
       line: Number(row[8]),
@@ -64,6 +67,7 @@ export function decodeGraph(packed: PackedGraph): { nodes: TreeNode[]; edges: Tr
       exported: (flags & 2) !== 0,
       entry: (flags & 4) !== 0,
       parsed: PARSED_STATES[(flags >> 3) & 3],
+      ownerType: Number(row[11]) >= 0 ? packed.pools.ownerTypes[Number(row[11])] : undefined,
     };
   });
   const edges = packed.edges.flatMap((row) => {
@@ -134,13 +138,17 @@ export async function bootstrap(): Promise<void> {
   try {
     const packed = await decompressPayload();
     const { nodes, edges } = decodeGraph(packed);
-    const tree = new ModuleTree(nodes, edges);
+    const moduleNodes = nodes.map((node) =>
+      node.kind === "module" || node.kind === "package" || node.kind === "extern" ? node : { ...node, external: true }
+    );
+    const moduleEdges = edges.filter((edge) => edge.kind === "import" || edge.kind === "include");
+    const tree = new ModuleTree(moduleNodes, moduleEdges);
     const expanded = new Set<string>();
     let rows: TreeRow[] = [];
     let cancelExpansion = false;
     const host = resolveHost();
 
-    summary.textContent = `${packed.meta.rootName} · ${packed.meta.stats.modules} 模块 · ${packed.meta.stats.packages} 包 · ${packed.meta.stats.externalPackages} 外部包 · ${packed.meta.stats.edges} 条依赖 · 文件解析率 ${packed.meta.stats.parsedCoverage}% · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
+    summary.textContent = `${packed.meta.rootName} · ${packed.meta.stats.modules} 模块 · ${packed.meta.stats.functions ?? 0} 函数 · ${packed.meta.stats.packages} 包 · ${packed.meta.stats.externalPackages} 外部包 · ${packed.meta.stats.edges} 条依赖 · 文件解析率 ${packed.meta.stats.parsedCoverage}% · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
 
     const showExternalDependencies = (node: TreeNode): void => {
       moduleTitle.textContent = node.qualname;
@@ -239,9 +247,15 @@ export async function bootstrap(): Promise<void> {
             else expanded.add(row.key);
             render();
           }
-          if (node) showExternalDependencies(node);
+          if (node) {
+            showExternalDependencies(node);
+            if (node.kind === "module" || node.kind === "package") setCallModule(node.file);
+          }
         };
         group.addEventListener("click", activate);
+        group.addEventListener("dblclick", () => {
+          if (node) showDetails(node.index);
+        });
         group.addEventListener("keydown", (event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -294,6 +308,204 @@ export async function bootstrap(): Promise<void> {
       render();
       if (cancelExpansion) progressText.textContent = `已中断 · ${rows.length} 个展开节点`;
     };
+
+    const detailTitle = document.getElementById("detail-title") as HTMLHeadingElement;
+    const detailPath = document.getElementById("detail-path") as HTMLDivElement;
+    const detailMeta = document.getElementById("detail-meta") as HTMLDivElement;
+    const globalSearch = document.getElementById("global-search") as HTMLInputElement;
+    const searchResults = document.getElementById("search-results") as HTMLDivElement;
+    const callSvg = document.getElementById("call-graph") as unknown as SVGSVGElement;
+    const callViewport = document.getElementById("call-viewport") as HTMLElement;
+    const callProgress = document.getElementById("call-progress") as HTMLSpanElement;
+    const callFilter = document.getElementById("call-filter") as HTMLInputElement;
+    let selectedId: number | null = null;
+    let granularity: "function" | "module" = "function";
+    let showPossible = true;
+    let functionTree: FunctionTreeResult | null = null;
+    let callExpanded = new Set<string>();
+    let callRows: TreeRow[] = [];
+    let filterMatchIndex = -1;
+
+    const fillDetailList = (id: string, items: Array<{ node: TreeNode; edge: TreeEdge; weight: number }>): void => {
+      const list = document.getElementById(id) as HTMLUListElement;
+      list.replaceChildren();
+      for (const item of items) {
+        const li = document.createElement("li");
+        const button = document.createElement("button");
+        button.textContent = `${item.node.qualname} · ${item.edge.confidence === "exact" ? "确定" : "可能"}${item.weight > 1 ? ` · ${item.weight} 次` : ""}`;
+        button.title = button.textContent;
+        button.addEventListener("click", () => showDetails(item.node.index));
+        li.append(button);
+        list.append(li);
+      }
+    };
+    const renderDetails = (): void => {
+      const details = buildFunctionDetails(nodes, edges, selectedId, granularity);
+      if (!details) return;
+      const node = details.selected;
+      detailTitle.textContent = node.qualname;
+      detailPath.textContent = node.file ? `${node.file}:${node.line}` : "外部节点";
+      detailMeta.textContent = `${node.signature ?? ""}\n包 ${node.unit} · 类型 ${node.ownerType ?? "-"} · ${node.exported ? "导出" : "未导出"} · 解析 ${node.parsed} · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
+      const upstream = [...details.upstream.exact, ...showPossible ? details.upstream.possible : []];
+      const downstream = [...details.downstream.exact, ...showPossible ? details.downstream.possible : []];
+      fillDetailList("upstream-list", upstream);
+      fillDetailList("downstream-list", downstream);
+      setVisible(openLocation, Boolean(host?.openLocation && node.file));
+      openLocation.onclick = () => host?.openLocation?.(node.file, node.line);
+    };
+    const showDetails = (index: number): void => {
+      selectedId = index;
+      granularity = nodes[index]?.kind === "module" || nodes[index]?.kind === "package" ? "module" : "function";
+      document.getElementById("granularity-function")?.classList.toggle("active", granularity === "function");
+      document.getElementById("granularity-module")?.classList.toggle("active", granularity === "module");
+      renderDetails();
+    };
+    globalSearch.addEventListener("input", () => {
+      searchResults.replaceChildren();
+      for (const group of searchGraph(nodes, globalSearch.value)) {
+        const heading = document.createElement("div");
+        heading.className = "search-group";
+        heading.textContent = group.label;
+        searchResults.append(heading);
+        for (const result of group.results) {
+          const button = document.createElement("button");
+          button.className = "search-result";
+          button.textContent = `${result.qualname} · ${result.file}`;
+          button.addEventListener("click", () => {
+            if (result.kind === "module" || result.kind === "package") setCallModule(result.file);
+            showDetails(result.index);
+            searchResults.replaceChildren();
+          });
+          searchResults.append(button);
+        }
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        globalSearch.focus();
+        globalSearch.select();
+      }
+    });
+    document.getElementById("granularity-function")?.addEventListener("click", () => {
+      granularity = "function";
+      renderDetails();
+    });
+    document.getElementById("granularity-module")?.addEventListener("click", () => {
+      granularity = "module";
+      renderDetails();
+    });
+    document.getElementById("toggle-possible")?.addEventListener("click", (event) => {
+      showPossible = !showPossible;
+      (event.currentTarget as HTMLButtonElement).textContent = showPossible ? "隐藏可能边" : "显示可能边";
+      renderDetails();
+    });
+
+    const renderCallRows = (): void => {
+      if (!functionTree) return;
+      const rowHeight = 34;
+      const maximumDepth = callRows.reduce((maximum, row) => Math.max(maximum, row.depth), 0);
+      const width = Math.max(callViewport.clientWidth, (maximumDepth + 1) * 215 + 30);
+      const height = Math.max(callViewport.clientHeight, callRows.length * rowHeight + 24);
+      callSvg.setAttribute("width", String(width));
+      callSvg.setAttribute("height", String(height));
+      const scrollTop = Math.min(callViewport.scrollTop, Math.max(0, height - callViewport.clientHeight));
+      const { start, end } = visibleRowRange(callRows.length, scrollTop, callViewport.clientHeight, rowHeight);
+      const fragment = document.createDocumentFragment();
+      const query = callFilter.value.trim().toLowerCase();
+      for (let index = start; index < end; index += 1) {
+        const row = callRows[index];
+        const node = row.node;
+        if (!node) continue;
+        const group = svgElement("g");
+        group.setAttribute("transform", `translate(${row.depth * 215 + 12},${index * rowHeight + 10})`);
+        const classes = ["node"];
+        if (query && `${node.name}\n${node.qualname}`.toLowerCase().includes(query)) classes.push("match");
+        group.setAttribute("class", classes.join(" "));
+        group.setAttribute("tabindex", "0");
+        group.setAttribute("role", "treeitem");
+        const rect = svgElement("rect");
+        rect.setAttribute("width", "190");
+        rect.setAttribute("height", "26");
+        rect.setAttribute("rx", "5");
+        const text = svgElement("text");
+        text.setAttribute("x", "8");
+        text.setAttribute("y", "17");
+        const hasChildren = functionTree.tree.children(node).length > 0 || functionTree.tree.externalChildren(node).length > 0;
+        const toggle = hasChildren && !row.cycle ? callExpanded.has(row.key) ? " ▾" : " ▸" : "";
+        const prefix = row.cycle ? "↩ " : node.kind === "type" ? "▣ " : node.kind === "method" ? "◇ " : "";
+        const label = `${prefix}${node.name}${toggle}`;
+        text.textContent = label.length > 27 ? `${label.slice(0, 25)}…` : label;
+        const title = svgElement("title");
+        title.textContent = `${node.qualname}${node.ownerType ? `\n${node.ownerType}` : ""}`;
+        group.append(rect, text, title);
+        const activate = (): void => {
+          if (hasChildren && !row.cycle) {
+            if (callExpanded.has(row.key)) callExpanded.delete(row.key);
+            else callExpanded.add(row.key);
+            callRows = functionTree!.tree.buildRows(callExpanded);
+            renderCallRows();
+          }
+        };
+        group.addEventListener("click", activate);
+        group.addEventListener("dblclick", () => showDetails(node.index));
+        group.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") activate();
+        });
+        fragment.append(group);
+      }
+      callSvg.replaceChildren(fragment);
+      callProgress.textContent = `${callRows.length} 行 · ${end - start} 渲染`;
+    };
+    const setCallModule = (file: string): void => {
+      functionTree = buildFunctionTree(nodes, edges, file);
+      callExpanded = new Set(functionTree.expanded);
+      callRows = functionTree.rows;
+      filterMatchIndex = -1;
+      renderCallRows();
+    };
+    callViewport.addEventListener("scroll", () => requestAnimationFrame(renderCallRows));
+    callFilter.addEventListener("input", () => {
+      filterMatchIndex = -1;
+      renderCallRows();
+    });
+    document.getElementById("call-filter-next")?.addEventListener("click", () => {
+      const query = callFilter.value.trim().toLowerCase();
+      if (!query) return;
+      const matches = callRows.filter((row) => row.node && `${row.node.name}\n${row.node.qualname}`.toLowerCase().includes(query));
+      if (matches.length === 0) return;
+      filterMatchIndex = (filterMatchIndex + 1) % matches.length;
+      callViewport.scrollTop = Math.max(0, callRows.indexOf(matches[filterMatchIndex]) * 34 - callViewport.clientHeight / 2);
+      renderCallRows();
+    });
+    document.getElementById("call-collapse")?.addEventListener("click", () => {
+      callExpanded.clear();
+      callRows = functionTree?.tree.buildRows(callExpanded) ?? [];
+      renderCallRows();
+    });
+    document.getElementById("call-expand-depth")?.addEventListener("click", () => {
+      if (!functionTree) return;
+      const input = document.getElementById("call-depth") as HTMLInputElement;
+      const depth = Math.max(1, Math.min(12, Number(input.value) || 1));
+      callExpanded.clear();
+      for (const step of functionTree.tree.expansionSteps(depth)) {
+        for (const key of step.keys) callExpanded.add(key);
+      }
+      callRows = functionTree.tree.buildRows(callExpanded);
+      renderCallRows();
+    });
+    document.getElementById("call-expand-all")?.addEventListener("click", () => {
+      if (!functionTree) return;
+      callExpanded.clear();
+      for (const step of functionTree.tree.expansionSteps(Number.POSITIVE_INFINITY)) {
+        for (const key of step.keys) callExpanded.add(key);
+      }
+      callRows = functionTree.tree.buildRows(callExpanded);
+      renderCallRows();
+    });
+    const initialModule = nodes.find((node) => node.entry && (node.kind === "module" || node.kind === "package"))
+      ?? nodes.find((node) => node.kind === "module" || node.kind === "package");
+    if (initialModule) setCallModule(initialModule.file);
 
     document.getElementById("collapse-all")?.addEventListener("click", () => {
       expanded.clear();
