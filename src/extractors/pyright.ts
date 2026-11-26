@@ -35,6 +35,7 @@ export interface OutgoingCall {
 export interface PyrightRuntime {
   executable: string;
   version: string;
+  args?: string[];
 }
 
 function commandVersion(command: string): Promise<string> {
@@ -65,10 +66,10 @@ function commandVersion(command: string): Promise<string> {
   });
 }
 
-export async function detectPyrightRuntime(requested?: string): Promise<PyrightRuntime> {
+export async function detectPyrightRuntime(requested?: string, args = ["--stdio"]): Promise<PyrightRuntime> {
   const executable = requested ?? process.env.PYRIGHT_LANGSERVER ?? "pyright-langserver";
   const version = await commandVersion(process.env.PYRIGHT ?? "pyright");
-  return { executable, version };
+  return { executable, version, args };
 }
 
 interface InitializeResult {
@@ -87,7 +88,7 @@ export class PyrightClient {
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<PyrightClient> {
     const resolvedRuntime = runtime ?? await detectPyrightRuntime();
-    const client = new LspClient(resolvedRuntime.executable, ["--stdio"], options);
+    const client = new LspClient(resolvedRuntime.executable, resolvedRuntime.args ?? ["--stdio"], options);
     try {
       const rootUri = pathToFileURL(resolve(root)).href;
       const initialized = await client.request<InitializeResult>("initialize", {

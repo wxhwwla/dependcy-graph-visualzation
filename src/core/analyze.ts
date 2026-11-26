@@ -46,6 +46,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
   const storageDir = resolve(options.storageDir ?? join(root, ".depgraph"));
   const useCache = options.useCache ?? true;
   let logger: BuildLogger | null = null;
+  let pyright: PyrightClient | null = null;
 
   try {
     const files = discoverPythonFiles(root);
@@ -57,9 +58,11 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     options.onProgress?.({ type: "start", root, files: files.length });
 
     const runtime = await detectPythonRuntime(options.pythonExecutable, options.signal);
-    const pyrightRuntime = await detectPyrightRuntime(options.pyrightExecutable);
+    const pyrightRuntime = await detectPyrightRuntime(options.pyrightExecutable, options.pyrightArgs);
+    pyright = await PyrightClient.create(root, pyrightRuntime, { signal: options.signal });
+    pyrightRuntime.version = pyright.version;
     logger.info(`Python AST 握手成功 · Python ${runtime.version} · ${runtime.executable}`);
-    logger.info(`pyright 环境 · ${pyrightRuntime.version} · ${pyrightRuntime.executable}`);
+    logger.info(`pyright LSP 握手成功 · ${pyright.version} · ${pyrightRuntime.executable}`);
     logger.info(`发现 ${files.length} 个 Python 文件`);
 
     const cache = new FileAstCache(storageDir);
@@ -103,55 +106,55 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     }
 
     if (pending.length > 0) {
-      const pyright = await PyrightClient.create(root, pyrightRuntime, { signal: options.signal });
-      logger.info(`pyright LSP 握手成功 · ${pyright.version}`);
-      try {
-        for (const item of pending) {
-          if (options.signal?.aborted) throw options.signal.reason ?? new Error("分析已取消");
-          const original = astByPath.get(item.file.relpath)!;
-          let ast: FileAstResult = {
-            ...original,
-            functionSymbols: [],
-            functionCalls: [],
-            analysisError: null,
-          };
-          if (!original.error) {
-            try {
-              await pyright.openFile(item.file, await readFile(item.file.absolutePath, "utf8"));
-              const symbols = await pyright.symbols(item.file);
-              const functionCalls = [];
-              for (const symbol of callableSymbols(symbols)) {
-                functionCalls.push({ source: symbol, calls: await pyright.outgoingCalls(item.file, symbol) });
-              }
-              ast = { ...ast, functionSymbols: symbols, functionCalls };
-            } catch (error) {
-              const message = error instanceof Error ? error.message : String(error);
-              ast = { ...ast, analysisError: { message, line: 1 } };
-              logger.info(`单文件函数分析失败 ${item.file.relpath}: ${message}`);
+      const activePyright = pyright!;
+      for (const item of pending) {
+        if (options.signal?.aborted) throw options.signal.reason ?? new Error("分析已取消");
+        const original = astByPath.get(item.file.relpath)!;
+        let ast: FileAstResult = {
+          ...original,
+          functionSymbols: [],
+          functionCalls: [],
+          analysisError: null,
+        };
+        if (!original.error) {
+          try {
+            await activePyright.openFile(item.file, await readFile(item.file.absolutePath, "utf8"));
+            const symbols = await activePyright.symbols(item.file);
+            const functionCalls = [];
+            for (const symbol of callableSymbols(symbols)) {
+              functionCalls.push({ source: symbol, calls: await activePyright.outgoingCalls(item.file, symbol) });
             }
+            ast = { ...ast, functionSymbols: symbols, functionCalls };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            ast = { ...ast, analysisError: { message, line: 1 } };
+            logger.info(`单文件函数分析失败 ${item.file.relpath}: ${message}`);
           }
-          astByPath.set(item.file.relpath, ast);
-          if (useCache) {
-            await cache.write({
-              ...ast,
-              contentHash: item.contentHash,
-              extractorVersion: PYTHON_EXTRACTOR_VERSION,
-              pythonVersion: runtime.version,
-              pyrightVersion: pyright.version,
-            });
-          }
-          options.onProgress?.({
-            type: "file",
-            file: item.file.relpath,
-            index: item.index + 1,
-            total: files.length,
-            cached: false,
-          });
-          logger.info(`函数索引进度 ${item.index + 1}/${files.length} · ${item.file.relpath}`);
         }
-      } finally {
-        await pyright.dispose();
+        astByPath.set(item.file.relpath, ast);
+        if (useCache && !ast.analysisError) {
+          await cache.write({
+            ...ast,
+            contentHash: item.contentHash,
+            extractorVersion: PYTHON_EXTRACTOR_VERSION,
+            pythonVersion: runtime.version,
+            pyrightVersion: activePyright.version,
+          });
+        }
+        options.onProgress?.({
+          type: "file",
+          file: item.file.relpath,
+          index: item.index + 1,
+          total: files.length,
+          cached: false,
+        });
+        logger.info(`函数索引进度 ${item.index + 1}/${files.length} · ${item.file.relpath}`);
       }
+    }
+
+    const analyzable = files.map((file) => astByPath.get(file.relpath)!).filter((ast) => !ast.error);
+    if (analyzable.length > 0 && analyzable.every((ast) => ast.analysisError)) {
+      throw new Error("全部 Python 文件函数分析失败，已中止生成");
     }
 
     const records = files.map((file) => {
@@ -167,7 +170,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       const module = moduleByFile.get(record.file.relpath);
       return module ? buildFunctionNodes(module, record.ast.functionSymbols ?? [], record.ast.signatures) : [];
     });
-    graph.nodes.push(...functionNodes);
+    const externalFunctionNodes: typeof functionNodes = [];
     for (const record of records) {
       const module = moduleByFile.get(record.file.relpath);
       if (!module) continue;
@@ -177,8 +180,10 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
         functionNodes,
         record.ast.functionCalls ?? [],
         record.ast.references,
+        externalFunctionNodes,
       ));
     }
+    graph.nodes.push(...functionNodes, ...externalFunctionNodes);
     graph.nodes.sort((left, right) => left.id.localeCompare(right.id));
     graph.edges.sort((left, right) => {
       const siteOrder = (left.site?.file ?? "").localeCompare(right.site?.file ?? "");
@@ -189,6 +194,11 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     graph.stats.edges = graph.edges.length;
     graph.stats.calls = graph.edges.filter((edge) => edge.kind === "call").length;
     graph.stats.failed = records.filter((record) => record.ast.error || record.ast.analysisError).length;
+    graph.failures = [];
+    for (const record of records) {
+      if (record.ast.error) graph.failures.push({ file: record.file.relpath, ...record.ast.error, stage: "ast" });
+      if (record.ast.analysisError) graph.failures.push({ file: record.file.relpath, ...record.ast.analysisError, stage: "pyright" });
+    }
     graph.stats.edgeCoverage = graph.edges.length === 0
       ? 0
       : Math.round((graph.edges.filter((edge) => edge.confidence === "exact").length / graph.edges.length) * 100);
@@ -228,6 +238,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     options.onProgress?.({ type: "failed", error: message });
     throw error;
   } finally {
+    await pyright?.dispose();
     await logger?.close();
   }
 }

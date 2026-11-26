@@ -66,3 +66,20 @@ test("模块详情跨跳聚合调用条数", () => {
   const aToB = details.upstream.exact.find((item) => item.edge.from === 0)!;
   assert.equal(aToB.weight, 2);
 });
+
+
+test("同包不同模块按文件聚合且 reference 不计入调用宽度", () => {
+  const nodes = [
+    node(0, "a", { kind: "module", unit: "pkg", file: "pkg/a.py" }),
+    node(1, "b", { kind: "module", unit: "pkg", file: "pkg/b.py" }),
+    node(2, "runA", { unit: "pkg", file: "pkg/a.py" }),
+    node(3, "runB", { unit: "pkg", file: "pkg/b.py" }),
+  ];
+  const details = buildFunctionDetails(nodes, [
+    { ...edge(2, 3), file: "pkg/a.py" },
+    { ...edge(2, 3), file: "pkg/a.py", kind: "reference" },
+  ], 1, "module")!;
+  assert.equal(details.upstream.exact.length, 1);
+  assert.equal(details.upstream.exact[0].weight, 1);
+  assert.equal(details.upstream.exact[0].node.file, "pkg/a.py");
+});

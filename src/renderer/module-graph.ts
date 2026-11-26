@@ -29,6 +29,7 @@ interface PackedGraph {
   meta: {
     rootName: string;
     stats: { files: number; modules: number; packages: number; externalPackages: number; edges: number; entries: number; failed: number; parsedCoverage: number; edgeCoverage: number; functions?: number; calls?: number };
+    failures?: Array<{ file: string; line: number; message: string; stage: string }>;
   };
 }
 
@@ -148,7 +149,8 @@ export async function bootstrap(): Promise<void> {
     let cancelExpansion = false;
     const host = resolveHost();
 
-    summary.textContent = `${packed.meta.rootName} · ${packed.meta.stats.modules} 模块 · ${packed.meta.stats.functions ?? 0} 函数 · ${packed.meta.stats.packages} 包 · ${packed.meta.stats.externalPackages} 外部包 · ${packed.meta.stats.edges} 条依赖 · 文件解析率 ${packed.meta.stats.parsedCoverage}% · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
+    summary.textContent = `${packed.meta.rootName} · ${packed.meta.stats.modules} 模块 · ${packed.meta.stats.functions ?? 0} 函数 · ${packed.meta.stats.packages} 包 · ${packed.meta.stats.externalPackages} 外部包 · ${packed.meta.stats.edges} 条依赖 · 失败 ${packed.meta.stats.failed} 文件 · 文件解析率 ${packed.meta.stats.parsedCoverage}% · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
+    summary.title = (packed.meta.failures ?? []).map((failure) => `${failure.file}:${failure.line} [${failure.stage}] ${failure.message}`).join("\n");
 
     const showExternalDependencies = (node: TreeNode): void => {
       moduleTitle.textContent = node.qualname;
@@ -321,6 +323,8 @@ export async function bootstrap(): Promise<void> {
     let selectedId: number | null = null;
     let granularity: "function" | "module" = "function";
     let showPossible = true;
+    let showHeuristic = false;
+    let currentModuleFile = "";
     let functionTree: FunctionTreeResult | null = null;
     let callExpanded = new Set<string>();
     let callRows: TreeRow[] = [];
@@ -332,7 +336,8 @@ export async function bootstrap(): Promise<void> {
       for (const item of items) {
         const li = document.createElement("li");
         const button = document.createElement("button");
-        button.textContent = `${item.node.qualname} · ${item.edge.confidence === "exact" ? "确定" : "可能"}${item.weight > 1 ? ` · ${item.weight} 次` : ""}`;
+        const confidence = item.edge.confidence === "exact" ? "确定" : item.edge.confidence === "possible" ? "可能" : "启发式";
+        button.textContent = `${item.node.qualname} · ${confidence}${item.weight > 1 ? ` · ${item.weight} 次` : ""}`;
         button.title = button.textContent;
         button.addEventListener("click", () => showDetails(item.node.index));
         li.append(button);
@@ -346,8 +351,8 @@ export async function bootstrap(): Promise<void> {
       detailTitle.textContent = node.qualname;
       detailPath.textContent = node.file ? `${node.file}:${node.line}` : "外部节点";
       detailMeta.textContent = `${node.signature ?? ""}\n包 ${node.unit} · 类型 ${node.ownerType ?? "-"} · ${node.exported ? "导出" : "未导出"} · 解析 ${node.parsed} · 边确定率 ${packed.meta.stats.edgeCoverage}%`;
-      const upstream = [...details.upstream.exact, ...showPossible ? details.upstream.possible : []];
-      const downstream = [...details.downstream.exact, ...showPossible ? details.downstream.possible : []];
+      const upstream = [...details.upstream.exact, ...(showPossible ? details.upstream.possible : []), ...(showHeuristic ? details.upstream.heuristic : [])];
+      const downstream = [...details.downstream.exact, ...(showPossible ? details.downstream.possible : []), ...(showHeuristic ? details.downstream.heuristic : [])];
       fillDetailList("upstream-list", upstream);
       fillDetailList("downstream-list", downstream);
       setVisible(openLocation, Boolean(host?.openLocation && node.file));
@@ -400,6 +405,12 @@ export async function bootstrap(): Promise<void> {
       (event.currentTarget as HTMLButtonElement).textContent = showPossible ? "隐藏可能边" : "显示可能边";
       renderDetails();
     });
+    document.getElementById("toggle-heuristic")?.addEventListener("click", (event) => {
+      showHeuristic = !showHeuristic;
+      (event.currentTarget as HTMLButtonElement).textContent = showHeuristic ? "隐藏启发式边" : "显示启发式边";
+      if (currentModuleFile) setCallModule(currentModuleFile);
+      renderDetails();
+    });
 
     const renderCallRows = (): void => {
       if (!functionTree) return;
@@ -416,11 +427,14 @@ export async function bootstrap(): Promise<void> {
       for (let index = start; index < end; index += 1) {
         const row = callRows[index];
         const node = row.node;
-        if (!node) continue;
+        const summary = row.kind === "external-summary";
+        if (!node && !summary) continue;
+        const displayName = summary ? `外部调用 ${row.externalEdges.length} 项` : node!.name;
         const group = svgElement("g");
         group.setAttribute("transform", `translate(${row.depth * 215 + 12},${index * rowHeight + 10})`);
         const classes = ["node"];
-        if (query && `${node.name}\n${node.qualname}`.toLowerCase().includes(query)) classes.push("match");
+        if (summary || node?.external) classes.push("external");
+        if (query && `${displayName}\n${node?.qualname ?? ""}`.toLowerCase().includes(query)) classes.push("match");
         group.setAttribute("class", classes.join(" "));
         group.setAttribute("tabindex", "0");
         group.setAttribute("role", "treeitem");
@@ -431,13 +445,15 @@ export async function bootstrap(): Promise<void> {
         const text = svgElement("text");
         text.setAttribute("x", "8");
         text.setAttribute("y", "17");
-        const hasChildren = functionTree.tree.children(node).length > 0 || functionTree.tree.externalChildren(node).length > 0;
+        const hasChildren = summary || Boolean(node && (functionTree.tree.children(node).length > 0 || functionTree.tree.externalChildren(node).length > 0));
         const toggle = hasChildren && !row.cycle ? callExpanded.has(row.key) ? " ▾" : " ▸" : "";
-        const prefix = row.cycle ? "↩ " : node.kind === "type" ? "▣ " : node.kind === "method" ? "◇ " : "";
-        const label = `${prefix}${node.name}${toggle}`;
+        const prefix = row.cycle ? "↩ " : node?.kind === "type" ? "▣ " : node?.kind === "method" ? "◇ " : "";
+        const label = `${prefix}${displayName}${toggle}`;
         text.textContent = label.length > 27 ? `${label.slice(0, 25)}…` : label;
         const title = svgElement("title");
-        title.textContent = `${node.qualname}${node.ownerType ? `\n${node.ownerType}` : ""}`;
+        title.textContent = summary
+          ? row.externalEdges.map((edge) => nodes[edge.to]?.qualname ?? "外部调用").join("\n")
+          : `${node!.qualname}${node!.ownerType ? `\n${node!.ownerType}` : ""}`;
         group.append(rect, text, title);
         const activate = (): void => {
           if (hasChildren && !row.cycle) {
@@ -448,7 +464,7 @@ export async function bootstrap(): Promise<void> {
           }
         };
         group.addEventListener("click", activate);
-        group.addEventListener("dblclick", () => showDetails(node.index));
+        if (node) group.addEventListener("dblclick", () => showDetails(node.index));
         group.addEventListener("keydown", (event) => {
           if (event.key === "Enter" || event.key === " ") activate();
         });
@@ -458,7 +474,8 @@ export async function bootstrap(): Promise<void> {
       callProgress.textContent = `${callRows.length} 行 · ${end - start} 渲染`;
     };
     const setCallModule = (file: string): void => {
-      functionTree = buildFunctionTree(nodes, edges, file);
+      currentModuleFile = file;
+      functionTree = buildFunctionTree(nodes, edges, file, { includeHeuristic: showHeuristic });
       callExpanded = new Set(functionTree.expanded);
       callRows = functionTree.rows;
       filterMatchIndex = -1;

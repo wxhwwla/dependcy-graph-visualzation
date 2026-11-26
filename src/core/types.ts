@@ -82,6 +82,7 @@ export interface DependencyGraph {
   nodes: DepGraphNode[];
   edges: DepGraphEdge[];
   stats: GraphStats;
+  failures?: Array<{ file: string; line: number; message: string; stage: "ast" | "pyright" }>;
   parameters: {
     extractorVersion: string;
     pythonVersion: string;
@@ -103,6 +104,7 @@ export interface AnalyzeOptions {
   storageDir?: string;
   pythonExecutable?: string;
   pyrightExecutable?: string;
+  pyrightArgs?: string[];
   useCache?: boolean;
   signal?: AbortSignal;
   verbose?: boolean;

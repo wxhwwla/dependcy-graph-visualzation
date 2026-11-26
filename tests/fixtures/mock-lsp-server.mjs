@@ -30,6 +30,14 @@ function handle(message) {
     send({ jsonrpc: "2.0", id: message.id, result: null });
     return;
   }
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {}, serverInfo: { name: "mock", version: "9.9.9" } } });
+    return;
+  }
+  if (message.method === "textDocument/documentSymbol") {
+    send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "simulated function analysis failure" } });
+    return;
+  }
   if (message.method === "test/exit") process.exit(0);
   if (message.method === "test/slow") return;
   if (message.method === "test/echo") {

@@ -12,10 +12,16 @@ export interface DetailItem {
   weight: number;
 }
 
+interface DetailGroups {
+  exact: DetailItem[];
+  possible: DetailItem[];
+  heuristic: DetailItem[];
+}
+
 export interface FunctionDetails {
   selected: TreeNode;
-  upstream: { exact: DetailItem[]; possible: DetailItem[] };
-  downstream: { exact: DetailItem[]; possible: DetailItem[] };
+  upstream: DetailGroups;
+  downstream: DetailGroups;
 }
 
 function matches(node: TreeNode, query: string): boolean {
@@ -36,7 +42,7 @@ export function searchGraph(nodes: TreeNode[], input: string): SearchGroup[] {
     { category: "file" as const, label: "文件", nodes: candidates.filter((node) => node.file.toLowerCase().includes(query)) },
   ];
   return definitions
-    .filter((group) => !prefix || group.category === prefix || prefix === "unit" && group.category === "unit")
+    .filter((group) => !prefix || group.category === prefix)
     .map((group) => ({
       category: group.category,
       label: group.label,
@@ -51,11 +57,11 @@ export function searchGraph(nodes: TreeNode[], input: string): SearchGroup[] {
     .map((group) => ({ ...group, results: group.results.slice(0, 8) }));
 }
 
-function detailGroups(items: DetailItem[]): { exact: DetailItem[]; possible: DetailItem[] } {
-  return {
-    exact: items.filter((item) => item.edge.confidence === "exact").sort((a, b) => a.node.qualname.localeCompare(b.node.qualname)),
-    possible: items.filter((item) => item.edge.confidence !== "exact").sort((a, b) => a.node.qualname.localeCompare(b.node.qualname)),
-  };
+function detailGroups(items: DetailItem[]): DetailGroups {
+  const sorted = (confidence: string) => items
+    .filter((item) => item.edge.confidence === confidence)
+    .sort((a, b) => a.node.qualname.localeCompare(b.node.qualname));
+  return { exact: sorted("exact"), possible: sorted("possible"), heuristic: sorted("heuristic") };
 }
 
 export function buildFunctionDetails(
@@ -74,31 +80,31 @@ export function buildFunctionDetails(
 
   const representatives = new Map<string, TreeNode>();
   for (const node of nodes) {
-    if (!representatives.has(node.unit) || node.kind === "module" || node.kind === "package") {
-      representatives.set(node.unit, node);
+    if (!representatives.has(node.file) || node.kind === "module" || node.kind === "package") {
+      representatives.set(node.file, node);
     }
   }
-  const aggregates = new Map<string, { fromUnit: string; toUnit: string; confidence: string; weight: number }>();
+  const aggregates = new Map<string, { fromFile: string; toFile: string; confidence: string; weight: number }>();
   for (const edge of edges) {
-    if (edge.kind !== "call" && edge.kind !== "reference") continue;
-    const fromUnit = nodes[edge.from]?.unit;
-    const toUnit = nodes[edge.to]?.unit;
-    if (!fromUnit || !toUnit || fromUnit === toUnit) continue;
-    const key = `${fromUnit}\u0000${toUnit}`;
-    const aggregate = aggregates.get(key) ?? { fromUnit, toUnit, confidence: "exact", weight: 0 };
+    if (edge.kind !== "call") continue;
+    const fromFile = nodes[edge.from]?.file;
+    const toFile = nodes[edge.to]?.file;
+    if (!fromFile || !toFile || fromFile === toFile) continue;
+    const key = `${fromFile}\u0000${toFile}`;
+    const aggregate = aggregates.get(key) ?? { fromFile, toFile, confidence: "exact", weight: 0 };
     aggregate.weight += 1;
-    if (edge.confidence !== "exact") aggregate.confidence = "possible";
+    if (edge.confidence !== "exact") aggregate.confidence = edge.confidence;
     aggregates.set(key, aggregate);
   }
 
   const reach = (direction: "upstream" | "downstream"): Set<string> => {
-    const seen = new Set<string>([selected.unit]);
-    const queue = [selected.unit];
+    const seen = new Set<string>([selected.file]);
+    const queue = [selected.file];
     while (queue.length > 0) {
-      const unit = queue.shift()!;
+      const file = queue.shift()!;
       for (const aggregate of aggregates.values()) {
-        const matches = direction === "upstream" ? aggregate.toUnit === unit : aggregate.fromUnit === unit;
-        const next = direction === "upstream" ? aggregate.fromUnit : aggregate.toUnit;
+        const matches = direction === "upstream" ? aggregate.toFile === file : aggregate.fromFile === file;
+        const next = direction === "upstream" ? aggregate.fromFile : aggregate.toFile;
         if (matches && !seen.has(next)) {
           seen.add(next);
           queue.push(next);
@@ -111,20 +117,12 @@ export function buildFunctionDetails(
   const items = (direction: "upstream" | "downstream"): DetailItem[] => {
     const reachable = reach(direction);
     return [...aggregates.values()].flatMap((aggregate) => {
-      if (!reachable.has(aggregate.fromUnit) || !reachable.has(aggregate.toUnit)) return [];
-      const from = representatives.get(aggregate.fromUnit);
-      const to = representatives.get(aggregate.toUnit);
+      if (!reachable.has(aggregate.fromFile) || !reachable.has(aggregate.toFile)) return [];
+      const from = representatives.get(aggregate.fromFile);
+      const to = representatives.get(aggregate.toFile);
       if (!from || !to) return [];
       return [{
-        edge: {
-          from: from.index,
-          to: to.index,
-          kind: "call",
-          confidence: aggregate.confidence,
-          file: "",
-          line: 0,
-          note: "",
-        },
+        edge: { from: from.index, to: to.index, kind: "call", confidence: aggregate.confidence, file: "", line: 0, note: "" },
         node: direction === "upstream" ? from : to,
         weight: aggregate.weight,
       }];

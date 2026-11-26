@@ -219,3 +219,45 @@ test("M1 生成函数调用边并按文件增量缓存", async () => {
   assert.equal(third.cache.hits, 1);
   assert.equal(third.cache.misses, 1);
 });
+
+
+test("被调用函数移动行号后热缓存图与冷构建等价", async () => {
+  const root = await createFixture("m1-cache-identity");
+  fixtures.push(root);
+  await writeFixtureFiles(root, {
+    "main.py": "from helper import helper\n\ndef run():\n    return helper()\n",
+    "helper.py": "def helper():\n    return 1\n",
+  });
+  const storageDir = join(root, "storage");
+  await analyze(root, { storageDir });
+  await writeFixtureFiles(root, { "helper.py": "# moved\n\ndef helper():\n    return 2\n" });
+  const hot = await analyze(root, { storageDir });
+  const cold = await analyze(root, { storageDir: join(root, "cold-storage"), useCache: false });
+  const logical = (graph: typeof hot.graph) => graph.edges
+    .filter((edge) => edge.kind === "call")
+    .map((edge) => {
+      const from = graph.nodes.find((node) => node.id === edge.from)!;
+      const to = graph.nodes.find((node) => node.id === edge.to)!;
+      return `${from.qualname}->${to.qualname}`;
+    })
+    .sort();
+  assert.deepEqual(logical(hot.graph), logical(cold.graph));
+  assert.ok(hot.graph.edges.some((edge) => edge.kind === "call"));
+});
+
+
+test("全部函数分析失败时退出且不缓存瞬时失败", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const { fileURLToPath } = await import("node:url");
+  const root = await createFixture("m1-all-functions-fail");
+  fixtures.push(root);
+  await writeFixtureFiles(root, { "main.py": "def run():\n    return 1\n" });
+  const storageDir = join(root, "storage");
+  const mockServer = fileURLToPath(new URL("./fixtures/mock-lsp-server.mjs", import.meta.url));
+  await assert.rejects(analyze(root, {
+    storageDir,
+    pyrightExecutable: process.execPath,
+    pyrightArgs: [mockServer, "--stdio"],
+  }), /全部 Python 文件函数分析失败/);
+  assert.deepEqual(await readdir(join(storageDir, "files")), []);
+});

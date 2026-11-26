@@ -107,3 +107,39 @@ test("Python AST 提取装饰器与函数值引用", async () => {
   assert.ok(result.references.some((reference) => reference.name === "helper" && reference.scope.join(".") === "run"));
   assert.ok(!result.references.some((reference) => reference.name === "callback" && reference.line === 11));
 });
+
+
+test("装饰器函数按 selectionRange 身份行连接调用", () => {
+  const decorated = symbol("decorated", 12, 5);
+  decorated.range.start.line = 2;
+  const nodes = buildFunctionNodes(moduleNode, [decorated]);
+  assert.equal(nodes[0].range[0], 3);
+  assert.equal(nodes[0].id, "py:pkg/mod.py:function:6");
+  const edges = buildFunctionEdges(resolve("project"), moduleNode, nodes, [{
+    source: decorated,
+    calls: [{ to: { ...decorated, uri: pathToFileURL(join(resolve("project"), "pkg", "mod.py")).href }, fromRanges: [] }],
+  }], []);
+  assert.equal(edges.length, 1);
+  assert.equal(edges[0].from, nodes[0].id);
+  assert.equal(edges[0].to, nodes[0].id);
+});
+
+test("外部属性引用不会按唯一短名称误标 exact", () => {
+  const nodes = buildFunctionNodes(moduleNode, [symbol("get", 12, 0), symbol("caller", 12, 2)]);
+  const edges = buildFunctionEdges(resolve("project"), moduleNode, nodes, [], [
+    { name: "requests.get", line: 3, column: 4, scope: ["caller"], kind: "value" },
+  ]);
+  assert.equal(edges.length, 0);
+});
+
+test("图外 LSP 调用目标生成外部函数节点与边", () => {
+  const root = resolve("project");
+  const nodes = buildFunctionNodes(moduleNode, [symbol("run", 12, 0)]);
+  const externalNodes: DepGraphNode[] = [];
+  const target = { ...symbol("len", 12, 20), uri: pathToFileURL(join(root, "typeshed", "builtins.pyi")).href };
+  const edges = buildFunctionEdges(root, moduleNode, nodes, [{ source: symbol("run", 12, 0), calls: [{ to: target, fromRanges: [] }] }], [], externalNodes);
+  assert.equal(externalNodes.length, 1);
+  assert.equal(externalNodes[0].ownership, "external");
+  assert.equal(externalNodes[0].parsed, "none");
+  assert.equal(edges[0].to, externalNodes[0].id);
+});

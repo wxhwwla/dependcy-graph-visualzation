@@ -68,3 +68,16 @@ test("pyright 返回函数符号与 outgoingCalls", async () => {
     await client.dispose();
   }
 });
+
+
+test("缓存运行时版本来自实际自定义服务器握手", async () => {
+  const root = await createFixture("custom-pyright-version");
+  fixtures.push(root);
+  const runtime = await detectPyrightRuntime(process.execPath, [mockServer, "--stdio"]);
+  const client = await PyrightClient.create(root, runtime);
+  try {
+    assert.equal(client.version, "9.9.9");
+  } finally {
+    await client.dispose();
+  }
+});

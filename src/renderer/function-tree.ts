@@ -16,13 +16,14 @@ export function buildFunctionTree(
   graphNodes: TreeNode[],
   graphEdges: TreeEdge[],
   moduleFile: string,
+  options: { includeHeuristic?: boolean } = {},
 ): FunctionTreeResult {
   const nodes: TreeNode[] = [];
   for (const node of graphNodes) nodes[node.index] = { ...node };
   const moduleFunctions = nodes.filter((node) => node.file === moduleFile && isFunction(node) && !node.external);
   const edges = graphEdges.filter((edge) =>
     (edge.kind === "call" || edge.kind === "reference")
-    && edge.confidence !== "heuristic"
+    && (options.includeHeuristic || edge.confidence !== "heuristic")
     && nodes[edge.from]
     && nodes[edge.to]
   );

@@ -118,6 +118,7 @@ export function packDependencyGraph(graph: DependencyGraph): Record<string, unkn
       milestone: graph.milestone,
       rootName: graph.rootName,
       stats: graph.stats,
+      failures: graph.failures ?? [],
       parameters: graph.parameters,
       generatedAt: new Date().toISOString(),
     },
