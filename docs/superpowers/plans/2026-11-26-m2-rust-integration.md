@@ -10,6 +10,8 @@
 
 **规格：** `docs/dependency-graph-design-plan.md` §3、§4.1–4.3、§4.6、§5、§7 M2。
 
+**当前状态：** 任务 1–4 已完成并提交；任务 5 的真实 PyO3、dsh 和 endfield 验收已通过，整分支独立审查进行中。
+
 ## 全局约束
 
 - 保持 Python/M1 行为不变；无 Cargo.toml 时按 Python-only 项目处理。
