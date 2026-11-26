@@ -274,3 +274,53 @@ test("dsh Rust 参数进入工具与重建快照", async () => {
     no_cache: undefined,
   });
 });
+
+
+test("永久 pending 的重建请求有界超时并沿用任务与游标", async () => {
+  runtime.window = {};
+  const statusArgs: Array<{ id?: string; cursor?: number }> = [];
+  applyClient({
+    slots: { inject: () => undefined, register: () => undefined },
+    connection: {
+      rpc: {
+        async call(channel: string, endpoint: string, payload: unknown): Promise<{ ok: true; value: unknown }> {
+          assert.equal(channel, "/api");
+          if (endpoint === "depgraph-rebuild-start") return { ok: true, value: { id: "pending-job" } };
+          statusArgs.push(payload as { id?: string; cursor?: number });
+          return new Promise<{ ok: true; value: unknown }>(() => undefined);
+        },
+      },
+    },
+  }, { rebuildRequestTimeoutMs: 15, rebuildRpcAttempts: 2 });
+  const view = mount({ result: { meta: { html: "<html>old</html>", path: "/tmp/graph.html", root: "/tmp", storage: "/tmp/storage" } } });
+  const bridge = Object.values(registry())[0];
+  await assert.rejects(async () => {
+    for await (const event of bridge.rebuild!()) void event;
+  }, /超时/);
+  assert.equal(statusArgs.length, 2);
+  assert.deepEqual(statusArgs, [{ id: "pending-job", cursor: 0 }, { id: "pending-job", cursor: 0 }]);
+});
+
+
+test("永久 pending 的重建启动请求也有界失败", async () => {
+  runtime.window = {};
+  let startCalls = 0;
+  applyClient({
+    slots: { inject: () => undefined, register: () => undefined },
+    connection: {
+      rpc: {
+        async call(channel: string, endpoint: string): Promise<{ ok: true; value: unknown }> {
+          assert.equal(channel, "/api");
+          assert.equal(endpoint, "depgraph-rebuild-start");
+          startCalls += 1;
+          return new Promise<{ ok: true; value: unknown }>(() => undefined);
+        },
+      },
+    },
+  }, { rebuildRequestTimeoutMs: 10, rebuildRpcAttempts: 2 });
+  const view = mount({ result: { meta: { html: "<html>old</html>", path: "/tmp/graph.html", root: "/tmp", storage: "/tmp/storage" } } });
+  await assert.rejects(async () => {
+    for await (const event of Object.values(registry())[0].rebuild!()) void event;
+  }, /连续超时/);
+  assert.equal(startCalls, 2);
+});

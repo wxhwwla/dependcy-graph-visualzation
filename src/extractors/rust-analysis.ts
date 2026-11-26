@@ -3,13 +3,13 @@ import { readFile } from "node:fs/promises";
 import { discoverRustFiles, type DiscoveredFile } from "../core/discovery";
 import { FileRustCache } from "../core/storage";
 import type { AnalysisFailure, AnalyzeProgress, DepGraphEdge, DepGraphNode } from "../core/types";
-import type { CargoTarget, CargoWorkspace } from "./cargo";
+import { buildCargoGraph, cargoFingerprint, type CargoWorkspace } from "./cargo";
 import { detectRustAnalyzerRuntime, RustAnalyzerClient } from "./rust-analyzer";
-import { buildRustEdges, buildRustNodes, normalizeRustOutgoingCalls, type RustOutgoingCalls } from "./rust-ir";
+import { buildRustEdges, buildRustNodes, createRustNodeIndex, normalizeRustOutgoingCalls, type RustOutgoingCalls } from "./rust-ir";
 import type { PyrightSymbol } from "./pyright";
 import { annotatePyO3Exports, extractPyO3Exports, type PyO3Exports } from "./pyo3";
 
-export const RUST_EXTRACTOR_VERSION = "m2-pyo3-2";
+export const RUST_EXTRACTOR_VERSION = "m2-review-3";
 
 export interface RustFileResult {
   relpath: string;
@@ -23,6 +23,7 @@ export interface CachedRustFile extends RustFileResult {
   contentHash: string;
   extractorVersion: string;
   rustAnalyzerVersion: string;
+  environmentHash: string;
 }
 
 export interface RustAnalysisOptions {
@@ -67,7 +68,7 @@ function rustModule(file: DiscoveredFile, cargo: CargoWorkspace, failed: boolean
     ? ""
     : file.relpath.slice(directory ? directory.length + 1 : 0).replace(/\.rs$/, "");
   const parts = relative.split("/").filter((part) => part && part !== "mod");
-  const rootName = (target.kind === "lib" ? target.crateName : target.name).replaceAll("-", "_");
+  const rootName = target.name.replaceAll("-", "_");
   const qualname = [rootName, ...parts].join("::");
   return {
     id: `rs:${file.relpath}:module:1`,
@@ -76,7 +77,7 @@ function rustModule(file: DiscoveredFile, cargo: CargoWorkspace, failed: boolean
     name: qualname.split("::").at(-1)!,
     qualname,
     signature: "",
-    unit: target.crateName,
+    unit: target.name,
     owner_type: null,
     file: file.relpath,
     range: [1, 0, 1, 0],
@@ -105,6 +106,7 @@ export async function analyzeRustWorkspace(
 ): Promise<RustAnalysisResult> {
   const files = discoverRustFiles(root);
   const cache = new FileRustCache(options.storageDir);
+  const environmentHash = cargoFingerprint(cargo, options.rustAnalyzerArgs);
   if (options.useCache) await cache.initialize();
   let client: RustAnalyzerClient | null = null;
   const results = new Map<string, RustFileResult>();
@@ -126,7 +128,7 @@ export async function analyzeRustWorkspace(
         const contents = await readFile(file.absolutePath);
         const contentHash = createHash("sha256").update(contents).digest("hex");
         const cached = options.useCache
-          ? await cache.read(contentHash, RUST_EXTRACTOR_VERSION, client.version)
+          ? await cache.read(contentHash, RUST_EXTRACTOR_VERSION, client.version, environmentHash)
           : null;
         if (cached) {
           cacheHits += 1;
@@ -148,11 +150,15 @@ export async function analyzeRustWorkspace(
           for (const symbol of callableSymbols(symbols)) {
             functionCalls.push({ source: symbol, calls: await client.outgoingCalls(item.file, symbol) });
           }
+          const pyo3Exports = extractPyO3Exports(contents, symbols);
           result = {
             relpath: item.file.relpath,
             symbols,
             functionCalls: normalizeRustOutgoingCalls(root, functionCalls),
-            pyo3Exports: extractPyO3Exports(contents, symbols),
+            pyo3Exports: {
+              ...pyo3Exports,
+              functions: pyo3Exports.functions.map((exported) => ({ ...exported, file: item.file.relpath })),
+            },
             analysisError: null,
           };
           if (options.useCache) {
@@ -161,6 +167,7 @@ export async function analyzeRustWorkspace(
               contentHash: item.contentHash,
               extractorVersion: RUST_EXTRACTOR_VERSION,
               rustAnalyzerVersion: client.version,
+              environmentHash,
             });
           }
         } catch (error) {
@@ -184,21 +191,31 @@ export async function analyzeRustWorkspace(
 
   const records = files.map((file) => ({ file, result: results.get(file.relpath)! }));
   const modules = records.map(({ file, result }) => rustModule(file, cargo, Boolean(result.analysisError)));
+  const exportsByCrate = new Map<string, PyO3Exports>();
+  for (const { file, result } of records) {
+    const unit = rustModule(file, cargo, false).unit;
+    const exports = exportsByCrate.get(unit) ?? { functions: [], modules: [] };
+    exports.functions.push(...result.pyo3Exports.functions);
+    exports.modules = [...new Set([...exports.modules, ...result.pyo3Exports.modules])];
+    exportsByCrate.set(unit, exports);
+  }
   const functions = records.flatMap(({ file, result }) => {
     const module = rustModule(file, cargo, false);
-    return annotatePyO3Exports(buildRustNodes(module, result.symbols), result.pyo3Exports, module.unit.replaceAll("-", "_"));
+    return annotatePyO3Exports(buildRustNodes(module, result.symbols), exportsByCrate.get(module.unit) ?? { functions: [], modules: [] }, module.unit.replaceAll("-", "_"));
   });
   const externalNodes: DepGraphNode[] = [];
+  const nodeIndex = createRustNodeIndex(functions);
   const edges: DepGraphEdge[] = [];
   for (const { file, result } of records) {
-    edges.push(...buildRustEdges(root, rustModule(file, cargo, false), functions, result.functionCalls, externalNodes));
+    edges.push(...buildRustEdges(root, rustModule(file, cargo, false), functions, result.functionCalls, externalNodes, nodeIndex));
   }
   const failures = records.flatMap(({ file, result }) => result.analysisError
     ? [{ file: file.relpath, ...result.analysisError, stage: "rust-analyzer" as const }]
     : []);
+  const crateGraph = buildCargoGraph(cargo);
   return {
-    nodes: [...modules, ...functions, ...externalNodes],
-    edges,
+    nodes: [...crateGraph.nodes, ...modules, ...functions, ...externalNodes],
+    edges: [...crateGraph.edges, ...edges],
     failures,
     files: files.length,
     cacheHits,

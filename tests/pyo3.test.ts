@@ -106,3 +106,20 @@ test("HTML 标题使用当前 M2 阶段", () => {
   assert.match(html, /<h1>模块与函数依赖图 · M2<\/h1>/);
   assert.doesNotMatch(html, /<h1>模块与函数依赖图 · M1<\/h1>/);
 });
+
+
+test("PyO3 使用完整 Python 模块名，同包子模块不会伪造 exact", () => {
+  const rust = annotatePyO3Exports([rustFunction()], { functions: [{ rustName: "scale", exportName: "scale", line: 2 }], modules: [] }, "mymod");
+  const a = { ...pythonFunction("scale"), qualname: "mymod.a.scale", file: "mymod/a.py", id: "py:mymod/a.py:function:1" };
+  const b = { ...pythonFunction("scale"), qualname: "mymod.b.scale", file: "mymod/b.py", id: "py:mymod/b.py:function:1" };
+  assert.equal(resolvePyO3Bridges([a, b], rust).filter((edge) => edge.confidence === "exact").length, 0);
+  const nested = { ...a, qualname: "mymod.a.scale" };
+  const nestedRust = annotatePyO3Exports([rustFunction()], { functions: [{ rustName: "scale", exportName: "scale", line: 2 }], modules: ["mymod.a"] }, "mymod");
+  assert.equal(resolvePyO3Bridges([nested], nestedRust)[0].confidence, "exact");
+});
+
+test("无法可靠解析的显式导出名不能标 exact", () => {
+  const exports = extractPyO3Exports('#[pyfunction(name = r#"different")]\nfn scale() {}\n', [symbol("scale", 12, 1, 3)]);
+  assert.deepEqual(exports.functions, []);
+  assert.ok(resolvePyO3Bridges([pythonFunction("scale")], [rustFunction()]).every((edge) => edge.confidence !== "exact"));
+});

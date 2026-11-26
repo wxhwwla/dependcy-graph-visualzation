@@ -55,6 +55,7 @@ export class FileAstCache {
         relpath: record.relpath,
         imports: record.imports,
         references: record.references ?? [],
+        nativeCalls: record.nativeCalls ?? [],
         signatures: record.signatures ?? {},
         functionSymbols: record.functionSymbols ?? [],
         functionCalls: record.functionCalls ?? [],
@@ -86,13 +87,14 @@ export class FileRustCache {
     await mkdir(this.directory, { recursive: true });
   }
 
-  async read(contentHash: string, extractorVersion: string, analyzerVersion: string): Promise<RustFileResult | null> {
+  async read(contentHash: string, extractorVersion: string, analyzerVersion: string, environmentHash: string): Promise<RustFileResult | null> {
     try {
       const record = JSON.parse(await readFile(join(this.directory, `${contentHash}.json`), "utf8")) as CachedRustFile;
       if (
         record.contentHash !== contentHash ||
         record.extractorVersion !== extractorVersion ||
         record.rustAnalyzerVersion !== analyzerVersion ||
+        record.environmentHash !== environmentHash ||
         record.analysisError
       ) return null;
       return {
@@ -119,6 +121,7 @@ export interface FileAstResultView {
   relpath: CachedFileAst["relpath"];
   imports: CachedFileAst["imports"];
   references: CachedFileAst["references"];
+  nativeCalls: CachedFileAst["nativeCalls"];
   signatures: CachedFileAst["signatures"];
   functionSymbols: CachedFileAst["functionSymbols"];
   functionCalls: CachedFileAst["functionCalls"];

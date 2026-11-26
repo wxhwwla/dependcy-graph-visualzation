@@ -3,7 +3,7 @@ import type { DiscoveredFile } from "../core/discovery";
 import type { FileOutgoingCalls } from "./python-functions";
 import type { PyrightSymbol } from "./pyright";
 
-export const PYTHON_EXTRACTOR_VERSION = "m1-python-ast-3";
+export const PYTHON_EXTRACTOR_VERSION = "m2-python-ast-4";
 
 export interface AstImportName {
   name: string;
@@ -31,10 +31,17 @@ export interface AstReference {
   kind: "value" | "decorator";
 }
 
+export interface AstNativeCall {
+  name: string;
+  line: number;
+  scope: string[];
+}
+
 export interface FileAstResult {
   relpath: string;
   imports: AstImport[];
   references: AstReference[];
+  nativeCalls?: AstNativeCall[];
   signatures?: Record<number, string>;
   functionSymbols?: PyrightSymbol[];
   functionCalls?: FileOutgoingCalls[];
@@ -70,7 +77,7 @@ class ReferenceVisitor(ast.NodeVisitor):
         self.call_functions = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
 
     def add(self, node, name):
-        self.output.append({
+        self.output["references"].append({
             "name": name,
             "line": node.lineno,
             "column": node.col_offset,
@@ -101,6 +108,12 @@ class ReferenceVisitor(ast.NodeVisitor):
             self.add(node, name)
         else:
             self.generic_visit(node)
+
+    def visit_Call(self, node):
+        name = self.dotted_name(node.func)
+        if name:
+            self.output["nativeCalls"].append({"name": name, "line": node.lineno, "scope": list(self.scope)})
+        self.generic_visit(node)
 
     def visit_FunctionDef(self, node):
         self.visit_function(node)
@@ -165,12 +178,12 @@ def contains_main_guard(test):
 
 for item in payload["files"]:
     relpath = item["relpath"]
-    record = {"relpath": relpath, "imports": [], "references": [], "signatures": {}, "entry": relpath.replace("\\", "/").endswith("/__main__.py") or relpath == "__main__.py", "mainGuard": False, "error": None}
+    record = {"relpath": relpath, "imports": [], "references": [], "nativeCalls": [], "signatures": {}, "entry": relpath.replace("\\", "/").endswith("/__main__.py") or relpath == "__main__.py", "mainGuard": False, "error": None}
     try:
         with open(item["absolutePath"], "rb") as source_file:
             source = source_file.read()
         tree = ast.parse(source, filename=relpath)
-        ReferenceVisitor(tree, record["references"]).visit(tree)
+        ReferenceVisitor(tree, record).visit(tree)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 signature = f"({ast.unparse(node.args)})"

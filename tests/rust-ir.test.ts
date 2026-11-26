@@ -63,7 +63,7 @@ test("Rust 调用使用稳定身份并生成外部节点", () => {
     source: symbol("run", 12, 2),
     calls: [
       { to: { ...helper, uri }, fromRanges: [] },
-      { to: { ...symbol("len", 12, 20), uri: pathToFileURL(join(root, "typeshed", "lib.rs")).href }, fromRanges: [] },
+      { to: { ...symbol("len", 12, 20), uri: pathToFileURL(join(root, "..", "typeshed", "lib.rs")).href }, fromRanges: [] },
     ],
   }], externalNodes);
   const helperNode = nodes.find((node) => node.name === "helper")!;
@@ -98,4 +98,31 @@ test("Rust 项目外同名函数不会误连到本地实现", () => {
   }], externalNodes);
   assert.equal(externalNodes.length, 1);
   assert.equal(edges[0].to, externalNodes[0].id);
+});
+
+
+test("Rust 项目内目标缺失标为可能的失败节点而非确定外部调用", () => {
+  const root = resolve("project");
+  const nodes = buildRustNodes(moduleNode, [symbol("run", 12, 2)]);
+  const uri = pathToFileURL(join(root, "src", "macro_target.rs")).href;
+  const auxiliary: DepGraphNode[] = [];
+  const edges = buildRustEdges(root, moduleNode, nodes, [{
+    source: symbol("run", 12, 2),
+    calls: [{ to: { ...symbol("expanded", 12, 5), uri }, fromRanges: [] }],
+  }], auxiliary);
+  assert.equal(edges[0].confidence, "possible");
+  assert.equal(auxiliary[0].ownership, "first_party");
+  assert.equal(auxiliary[0].parsed, "failed");
+  assert.equal(auxiliary[0].file, "src/macro_target.rs");
+});
+
+test("Rust 位置匹配必须同时校验函数名称", () => {
+  const root = resolve("project");
+  const nodes = buildRustNodes(moduleNode, [symbol("other", 12, 0), symbol("run", 12, 2)]);
+  const uri = pathToFileURL(join(root, "src", "main.rs")).href;
+  const edges = buildRustEdges(root, moduleNode, nodes, [{
+    source: symbol("run", 12, 2),
+    calls: [{ to: { ...symbol("helper", 12, 0), uri }, fromRanges: [] }],
+  }]);
+  assert.ok(!edges.some((edge) => edge.to === "rs:src/main.rs:function:1" && edge.confidence === "exact"));
 });
