@@ -173,7 +173,7 @@ test("普通 dsh 包复用并发重建、替换当前图并保留终态结果", 
   const rendered = view.render() as unknown as {
     props: { children: Array<{ props: { children: string } }> };
   };
-  assert.match(rendered.props.children[0].props.children, /2 节点/);
+  assert.match(rendered.props.children[0].props.children, /3 节点/);
 
   const terminal = await invoke("depgraph-rebuild-status", { id: jobId, cursor: 0 });
   const repeated = await invoke("depgraph-rebuild-status", { id: jobId, cursor: 0 });

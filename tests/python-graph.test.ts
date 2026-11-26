@@ -41,9 +41,9 @@ test("M0 分析 Python 包、依赖、入口、排除规则、缓存与离线 HT
   assert.ok(result.graph.nodes.some((node) => node.entry && node.file === "pkg/__main__.py"));
   assert.ok(result.graph.nodes.some((node) => node.kind === "extern" && node.qualname === "json"));
 
-  const main = result.graph.nodes.find((node) => node.file === "main.py")!;
-  const helper = result.graph.nodes.find((node) => node.file === "pkg/helper.py")!;
-  const deep = result.graph.nodes.find((node) => node.file === "pkg/deep.py")!;
+  const main = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "main.py")!;
+  const helper = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "pkg/helper.py")!;
+  const deep = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "pkg/deep.py")!;
   assert.ok(result.graph.edges.some((edge) => edge.from === main.id && edge.to === helper.id && edge.kind === "import"));
   assert.ok(result.graph.edges.some((edge) => edge.from === helper.id && edge.to === deep.id && edge.confidence === "exact"));
   assert.ok(!result.graph.nodes.some((node) => node.file.includes("ignored_pb2")));
@@ -85,8 +85,8 @@ test("src 布局可通过包名解析绝对导入", async () => {
     "main.py": "from calc_framework import engine\n",
   });
   const result = await analyze(root, { storageDir: join(root, "storage") });
-  const main = result.graph.nodes.find((node) => node.file === "main.py")!;
-  const engine = result.graph.nodes.find((node) => node.file === "framework/src/calc_framework/engine.py")!;
+  const main = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "main.py")!;
+  const engine = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "framework/src/calc_framework/engine.py")!;
   assert.equal(engine.qualname, "calc_framework.engine");
   assert.ok(result.graph.edges.some((edge) => edge.from === main.id && edge.to === engine.id));
 });
@@ -115,8 +115,8 @@ test("包装目录中的项目按 Python 导入名解析", async () => {
   });
 
   const result = await analyze(root, { storageDir: join(root, "storage") });
-  const main = result.graph.nodes.find((node) => node.file === "main.py")!;
-  const mod = result.graph.nodes.find((node) => node.file === "myproj/pkg/mod.py")!;
+  const main = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "main.py")!;
+  const mod = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "myproj/pkg/mod.py")!;
   assert.ok(result.graph.edges.some((edge) =>
     edge.from === main.id && edge.to === mod.id && edge.confidence === "possible"
   ));
@@ -132,8 +132,8 @@ test("Lib 包装目录不会成为模块全名的一部分", async () => {
   });
 
   const result = await analyze(root, { storageDir: join(root, "storage") });
-  const os = result.graph.nodes.find((node) => node.file === "Lib/os.py")!;
-  const path = result.graph.nodes.find((node) => node.file === "Lib/path.py")!;
+  const os = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "Lib/os.py")!;
+  const path = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "Lib/path.py")!;
   assert.ok(result.graph.edges.some((edge) => edge.from === os.id && edge.to === path.id));
   assert.ok(!result.graph.nodes.some((node) => node.ownership === "external" && node.qualname === "path"));
 });
@@ -168,9 +168,9 @@ test("分析目录本身是 Python 包时保留包根并解析多级相对导入
   });
 
   const result = await analyze(root, { storageDir: join(root, "storage") });
-  const packageRoot = result.graph.nodes.find((node) => node.file === "__init__.py")!;
-  const mod = result.graph.nodes.find((node) => node.file === "sub/mod.py")!;
-  const helper = result.graph.nodes.find((node) => node.file === "helper.py")!;
+  const packageRoot = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "__init__.py")!;
+  const mod = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "sub/mod.py")!;
+  const helper = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "helper.py")!;
   assert.ok(result.graph.edges.some((edge) => edge.from === packageRoot.id && edge.to === mod.id));
   assert.ok(result.graph.edges.some((edge) => edge.from === mod.id && edge.to === helper.id));
 });
@@ -185,9 +185,35 @@ test(".pyi 包根支持相对导入", async () => {
   });
 
   const result = await analyze(root, { storageDir: join(root, "storage") });
-  const packageRoot = result.graph.nodes.find((node) => node.file === "__init__.pyi")!;
-  const helper = result.graph.nodes.find((node) => node.file === "helper.py")!;
+  const packageRoot = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "__init__.pyi")!;
+  const helper = result.graph.nodes.find((node) => (node.kind === "module" || node.kind === "package") && node.file === "helper.py")!;
   assert.ok(result.graph.edges.some((edge) =>
     edge.from === packageRoot.id && edge.to === helper.id && edge.confidence === "exact"
   ));
+});
+
+
+test("M1 生成函数调用边并按文件增量缓存", async () => {
+  const root = await createFixture("m1-functions");
+  fixtures.push(root);
+  await writeFixtureFiles(root, {
+    "main.py": "from helper import helper\n\ndef run():\n    return helper()\n",
+    "helper.py": "def helper():\n    return 1\n",
+  });
+  const storageDir = join(root, "storage");
+  const first = await analyze(root, { storageDir });
+  assert.equal(first.graph.milestone, "M1");
+  const run = first.graph.nodes.find((node) => node.name === "run" && node.kind === "function")!;
+  const helper = first.graph.nodes.find((node) => node.name === "helper" && node.kind === "function")!;
+  assert.ok(first.graph.edges.some((edge) => edge.from === run.id && edge.to === helper.id && edge.kind === "call"));
+  assert.equal(first.graph.stats.functions, 2);
+
+  const second = await analyze(root, { storageDir });
+  assert.equal(second.cache.hits, 2);
+  assert.equal(second.cache.misses, 0);
+
+  await writeFixtureFiles(root, { "helper.py": "def helper():\n    return 2\n" });
+  const third = await analyze(root, { storageDir });
+  assert.equal(third.cache.hits, 1);
+  assert.equal(third.cache.misses, 1);
 });

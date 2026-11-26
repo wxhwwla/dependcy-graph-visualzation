@@ -12,6 +12,8 @@ import {
   type FileAstResult,
 } from "../extractors/python-ast";
 import { buildPythonDependencyGraph } from "../extractors/python-graph";
+import { buildFunctionEdges, buildFunctionNodes } from "../extractors/python-functions";
+import { detectPyrightRuntime, PyrightClient, type PyrightSymbol } from "../extractors/pyright";
 
 interface PendingFile {
   file: DiscoveredFile;
@@ -31,6 +33,13 @@ function rehydrateCachedAst(file: DiscoveredFile, cached: FileAstResult): FileAs
   };
 }
 
+function callableSymbols(symbols: PyrightSymbol[]): PyrightSymbol[] {
+  return symbols.flatMap((symbol) => [
+    ...symbol.kind === 6 || symbol.kind === 9 || symbol.kind === 12 ? [symbol] : [],
+    ...callableSymbols(symbol.children ?? []),
+  ]);
+}
+
 export async function analyze(rootInput: string, options: AnalyzeOptions = {}): Promise<AnalyzeResult> {
   const startedAt = Date.now();
   const root = resolve(rootInput);
@@ -48,7 +57,9 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     options.onProgress?.({ type: "start", root, files: files.length });
 
     const runtime = await detectPythonRuntime(options.pythonExecutable, options.signal);
+    const pyrightRuntime = await detectPyrightRuntime(options.pyrightExecutable);
     logger.info(`Python AST 握手成功 · Python ${runtime.version} · ${runtime.executable}`);
+    logger.info(`pyright 环境 · ${pyrightRuntime.version} · ${pyrightRuntime.executable}`);
     logger.info(`发现 ${files.length} 个 Python 文件`);
 
     const cache = new FileAstCache(storageDir);
@@ -62,7 +73,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       const contents = await readFile(file.absolutePath);
       const contentHash = createHash("sha256").update(contents).digest("hex");
       const cached = useCache
-        ? await cache.read(contentHash, PYTHON_EXTRACTOR_VERSION, runtime.version)
+        ? await cache.read(contentHash, PYTHON_EXTRACTOR_VERSION, runtime.version, pyrightRuntime.version)
         : null;
       if (cached) {
         cacheHits += 1;
@@ -81,24 +92,66 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       for (const [chunkIndex, ast] of extracted.entries()) {
         const item = chunk[chunkIndex];
         astByPath.set(item.file.relpath, ast);
-        if (useCache) {
-          await cache.write({
-            ...ast,
-            contentHash: item.contentHash,
-            extractorVersion: PYTHON_EXTRACTOR_VERSION,
-            pythonVersion: runtime.version,
-          });
-        }
-        options.onProgress?.({
-          type: "file",
-          file: item.file.relpath,
-          index: item.index + 1,
-          total: files.length,
-          cached: false,
-        });
         if (ast.error) logger.info(`单文件解析失败 ${item.file.relpath}:${ast.error.line} ${ast.error.message}`);
       }
       logger.info(`AST 索引进度 ${Math.min(offset + chunkSize, pending.length)}/${pending.length} 个未命中文件`);
+    }
+
+    const initialRecords = files.map((file) => ({ file, ast: astByPath.get(file.relpath)! }));
+    if (initialRecords.every((record) => record.ast.error)) {
+      throw new Error("全部 Python 文件解析失败，已中止生成");
+    }
+
+    if (pending.length > 0) {
+      const pyright = await PyrightClient.create(root, pyrightRuntime, { signal: options.signal });
+      logger.info(`pyright LSP 握手成功 · ${pyright.version}`);
+      try {
+        for (const item of pending) {
+          if (options.signal?.aborted) throw options.signal.reason ?? new Error("分析已取消");
+          const original = astByPath.get(item.file.relpath)!;
+          let ast: FileAstResult = {
+            ...original,
+            functionSymbols: [],
+            functionCalls: [],
+            analysisError: null,
+          };
+          if (!original.error) {
+            try {
+              await pyright.openFile(item.file, await readFile(item.file.absolutePath, "utf8"));
+              const symbols = await pyright.symbols(item.file);
+              const functionCalls = [];
+              for (const symbol of callableSymbols(symbols)) {
+                functionCalls.push({ source: symbol, calls: await pyright.outgoingCalls(item.file, symbol) });
+              }
+              ast = { ...ast, functionSymbols: symbols, functionCalls };
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              ast = { ...ast, analysisError: { message, line: 1 } };
+              logger.info(`单文件函数分析失败 ${item.file.relpath}: ${message}`);
+            }
+          }
+          astByPath.set(item.file.relpath, ast);
+          if (useCache) {
+            await cache.write({
+              ...ast,
+              contentHash: item.contentHash,
+              extractorVersion: PYTHON_EXTRACTOR_VERSION,
+              pythonVersion: runtime.version,
+              pyrightVersion: pyright.version,
+            });
+          }
+          options.onProgress?.({
+            type: "file",
+            file: item.file.relpath,
+            index: item.index + 1,
+            total: files.length,
+            cached: false,
+          });
+          logger.info(`函数索引进度 ${item.index + 1}/${files.length} · ${item.file.relpath}`);
+        }
+      } finally {
+        await pyright.dispose();
+      }
     }
 
     const records = files.map((file) => {
@@ -106,11 +159,40 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
       if (!ast) throw new Error(`缺少 AST 结果: ${file.relpath}`);
       return { file, ast };
     });
-    if (records.every((record) => record.ast.error)) {
-      throw new Error("全部 Python 文件解析失败，已中止生成");
-    }
-
     const graph = buildPythonDependencyGraph(root, records, runtime.version);
+    const moduleByFile = new Map(graph.nodes
+      .filter((node) => node.kind === "module" || node.kind === "package")
+      .map((node) => [node.file, node]));
+    const functionNodes = records.flatMap((record) => {
+      const module = moduleByFile.get(record.file.relpath);
+      return module ? buildFunctionNodes(module, record.ast.functionSymbols ?? []) : [];
+    });
+    graph.nodes.push(...functionNodes);
+    for (const record of records) {
+      const module = moduleByFile.get(record.file.relpath);
+      if (!module) continue;
+      graph.edges.push(...buildFunctionEdges(
+        root,
+        module,
+        functionNodes,
+        record.ast.functionCalls ?? [],
+        record.ast.references,
+      ));
+    }
+    graph.nodes.sort((left, right) => left.id.localeCompare(right.id));
+    graph.edges.sort((left, right) => {
+      const siteOrder = (left.site?.file ?? "").localeCompare(right.site?.file ?? "");
+      return siteOrder || (left.site?.line ?? 0) - (right.site?.line ?? 0) || left.to.localeCompare(right.to);
+    });
+    graph.milestone = "M1";
+    graph.stats.functions = functionNodes.filter((node) => node.kind === "function" || node.kind === "method" || node.kind === "lambda").length;
+    graph.stats.calls = graph.edges.filter((edge) => edge.kind === "call").length;
+    graph.stats.failed = records.filter((record) => record.ast.error || record.ast.analysisError).length;
+    graph.stats.edgeCoverage = graph.edges.length === 0
+      ? 0
+      : Math.round((graph.edges.filter((edge) => edge.confidence === "exact").length / graph.edges.length) * 100);
+    graph.parameters.pyrightVersion = pyrightRuntime.version;
+
     const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
     for (const edge of graph.edges) {
       const from = nodesById.get(edge.from);
@@ -126,7 +208,7 @@ export async function analyze(rootInput: string, options: AnalyzeOptions = {}): 
     }
 
     const durationMs = Date.now() - startedAt;
-    logger.info(`生成完成 · 节点 ${graph.nodes.length} · 边 ${graph.edges.length} · 入口 ${graph.stats.entries} · 失败 ${graph.stats.failed} · 文件解析率 ${graph.stats.parsedCoverage}% · 边确定率 ${graph.stats.edgeCoverage}% · 缓存命中 ${cacheHits}/${files.length} · 耗时 ${durationMs} ms`);
+    logger.info(`生成完成 · 节点 ${graph.nodes.length} · 边 ${graph.edges.length} · 函数 ${graph.stats.functions} · 入口 ${graph.stats.entries} · 失败 ${graph.stats.failed} · 文件解析率 ${graph.stats.parsedCoverage}% · 边确定率 ${graph.stats.edgeCoverage}% · 缓存命中 ${cacheHits}/${files.length} · 耗时 ${durationMs} ms`);
     if (outFile) logger.info(`HTML ${outFile}`);
     options.onProgress?.({ type: "complete", nodes: graph.nodes.length, edges: graph.edges.length, durationMs });
 

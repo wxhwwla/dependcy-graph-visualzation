@@ -21,6 +21,7 @@ export class FileAstCache {
     contentHash: string,
     extractorVersion: string,
     pythonVersion: string,
+    pyrightVersion = "",
   ): Promise<FileAstResultView | null> {
     try {
       const raw = await readFile(join(this.directory, `${contentHash}.json`), "utf8");
@@ -28,7 +29,8 @@ export class FileAstCache {
       if (
         record.contentHash !== contentHash ||
         record.extractorVersion !== extractorVersion ||
-        record.pythonVersion !== pythonVersion
+        record.pythonVersion !== pythonVersion ||
+        (record.pyrightVersion ?? "") !== pyrightVersion
       ) {
         return null;
       }
@@ -36,6 +38,9 @@ export class FileAstCache {
         relpath: record.relpath,
         imports: record.imports,
         references: record.references ?? [],
+        functionSymbols: record.functionSymbols ?? [],
+        functionCalls: record.functionCalls ?? [],
+        analysisError: record.analysisError ?? null,
         entry: record.entry,
         mainGuard: record.mainGuard,
         error: record.error,
@@ -68,6 +73,9 @@ export interface FileAstResultView {
   relpath: CachedFileAst["relpath"];
   imports: CachedFileAst["imports"];
   references: CachedFileAst["references"];
+  functionSymbols: CachedFileAst["functionSymbols"];
+  functionCalls: CachedFileAst["functionCalls"];
+  analysisError: CachedFileAst["analysisError"];
   entry: CachedFileAst["entry"];
   mainGuard: CachedFileAst["mainGuard"];
   error: CachedFileAst["error"];

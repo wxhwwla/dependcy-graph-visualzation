@@ -40,6 +40,7 @@ test("dsh host half 注册工具并复用 analyze", async () => {
     root,
     out: join(root, "result", "dsh.html"),
     storage: join(root, "result", "storage"),
+    pyright: "pyright-langserver",
   };
   const value = await (registered as TestTool).execute(args, {
     signal: new AbortController().signal,
@@ -56,6 +57,7 @@ test("dsh host half 注册工具并复用 analyze", async () => {
   const meta = (registered as TestTool).output.presentationMeta(args, value);
   assert.equal(meta.html, value.html);
   assert.equal(meta.root, root);
+  assert.equal(meta.pyright, "pyright-langserver");
   assert.deepEqual(JSON.parse(JSON.stringify(meta)), meta);
 });
 

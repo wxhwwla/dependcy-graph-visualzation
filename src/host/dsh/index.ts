@@ -13,6 +13,7 @@ interface ToolArguments {
   out: string;
   storage: string;
   python?: string;
+  pyright?: string;
   no_cache?: boolean;
 }
 
@@ -53,6 +54,7 @@ interface PresentationMeta {
   root: string;
   storage: string;
   python?: string;
+  pyright?: string;
   noCache?: boolean;
   nodes: number;
   edges: number;
@@ -80,6 +82,7 @@ async function runAnalysis(
     outFile: resolve(args.out),
     storageDir: resolve(args.storage),
     pythonExecutable: args.python,
+    pyrightExecutable: args.pyright,
     useCache: !args.no_cache,
     signal,
     onProgress,
@@ -104,6 +107,7 @@ function createPresentationMeta(args: ToolArguments, value: ToolResult): Present
     root: value.root,
     storage: value.storageDir,
     ...(args.python === undefined ? {} : { python: args.python }),
+    ...(args.pyright === undefined ? {} : { pyright: args.pyright }),
     ...(args.no_cache === undefined ? {} : { noCache: args.no_cache }),
     nodes: value.nodes,
     edges: value.edges,
@@ -121,6 +125,7 @@ function registerRebuildConnection(connection: HostConnection) {
         out: resolve(args.out),
         storage: resolve(args.storage),
         python: args.python ?? "",
+        pyright: args.pyright ?? "",
         noCache: Boolean(args.no_cache),
       }),
       storageKey: resolve(args.storage),
@@ -225,8 +230,9 @@ export function createDepgraphTool(): Record<string, unknown> {
       properties: {
         root: { type: "string", description: "只读分析的 Python 项目绝对路径" },
         out: { type: "string", description: "HTML 输出绝对路径" },
-        storage: { type: "string", description: "AST 缓存与日志的绝对路径" },
+        storage: { type: "string", description: "文件分析缓存与日志的绝对路径" },
         python: { type: "string", description: "可选 Python 解释器路径" },
+        pyright: { type: "string", description: "可选 pyright-langserver 路径" },
         no_cache: { type: "boolean", description: "是否禁用缓存" },
       },
       required: ["root", "out", "storage"],

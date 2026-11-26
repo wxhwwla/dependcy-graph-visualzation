@@ -28,6 +28,8 @@ test("CLI gen 使用显式输出与存储目录", async () => {
     outFile,
     "--storage",
     storageDir,
+    "--pyright",
+    "pyright-langserver",
   ], {
     log: (message) => logs.push(message),
     error: (message) => errors.push(message),

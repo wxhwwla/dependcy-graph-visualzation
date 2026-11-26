@@ -85,6 +85,7 @@ export interface DependencyGraph {
   parameters: {
     extractorVersion: string;
     pythonVersion: string;
+    pyrightVersion?: string;
     platform: string;
     defaultDepth: number;
     excludedDirectories: string[];
@@ -101,6 +102,7 @@ export interface AnalyzeOptions {
   outFile?: string;
   storageDir?: string;
   pythonExecutable?: string;
+  pyrightExecutable?: string;
   useCache?: boolean;
   signal?: AbortSignal;
   verbose?: boolean;

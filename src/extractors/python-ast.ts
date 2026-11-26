@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import type { DiscoveredFile } from "../core/discovery";
+import type { FileOutgoingCalls } from "./python-functions";
+import type { PyrightSymbol } from "./pyright";
 
-export const PYTHON_EXTRACTOR_VERSION = "m0-python-ast-1";
+export const PYTHON_EXTRACTOR_VERSION = "m1-python-ast-2";
 
 export interface AstImportName {
   name: string;
@@ -33,6 +35,9 @@ export interface FileAstResult {
   relpath: string;
   imports: AstImport[];
   references: AstReference[];
+  functionSymbols?: PyrightSymbol[];
+  functionCalls?: FileOutgoingCalls[];
+  analysisError?: AstFailure | null;
   entry: boolean;
   mainGuard: boolean;
   error: AstFailure | null;
@@ -42,6 +47,7 @@ export interface CachedFileAst extends FileAstResult {
   contentHash: string;
   extractorVersion: string;
   pythonVersion: string;
+  pyrightVersion?: string;
 }
 
 interface ProcessResult {

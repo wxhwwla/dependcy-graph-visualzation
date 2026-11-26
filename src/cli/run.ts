@@ -7,7 +7,7 @@ export interface CliIo {
   error: (message: string) => void;
 }
 
-const HELP = `depgraph M0 · Python 模块依赖图
+const HELP = `depgraph M1 · Python 模块与函数依赖图
 
 用法:
   depgraph gen [root] --out <graph.html> [选项]
@@ -16,12 +16,13 @@ const HELP = `depgraph M0 · Python 模块依赖图
   --out <file>       输出 HTML（默认: 当前目录/<项目名>.html）
   --storage <dir>    缓存与日志目录（默认: <root>/.depgraph）
   --python <path>    Python 解释器（默认: PYTHON、python、py）
-  --no-cache         禁用 AST 文件缓存
+  --pyright <path>   pyright-langserver（默认: PYRIGHT_LANGSERVER、pyright-langserver）
+  --no-cache         禁用文件分析缓存
   --open             生成后在系统浏览器打开
   -v, --verbose      DEBUG 日志同步到终端
   -h, --help         显示帮助
 
-当前阶段仅实现 M0；Rust、C++、函数调用层与历史模式属于后续阶段。`;
+Rust、C++ 与历史模式属于后续阶段。`;
 
 function takeValue(argv: string[], index: number, option: string): string {
   const value = argv[index + 1];
@@ -49,6 +50,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     let outFile: string | undefined;
     let storageDir: string | undefined;
     let pythonExecutable: string | undefined;
+    let pyrightExecutable: string | undefined;
     let useCache = true;
     let verbose = false;
     let shouldOpen = false;
@@ -64,6 +66,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         index += 1;
       } else if (argument === "--python") {
         pythonExecutable = takeValue(rest, index, argument);
+        index += 1;
+      } else if (argument === "--pyright") {
+        pyrightExecutable = takeValue(rest, index, argument);
         index += 1;
       } else if (argument === "--no-cache") {
         useCache = false;
@@ -87,6 +92,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       outFile: output,
       storageDir,
       pythonExecutable,
+      pyrightExecutable,
       useCache,
       verbose,
       onLog: (level, message) => io.log(`[${level}] ${message}`),

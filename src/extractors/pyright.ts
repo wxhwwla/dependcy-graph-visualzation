@@ -122,18 +122,20 @@ export class PyrightClient {
   }
 
   async symbols(file: DiscoveredFile): Promise<PyrightSymbol[]> {
-    return this.client.request<PyrightSymbol[]>("textDocument/documentSymbol", {
+    const symbols = await this.client.request<PyrightSymbol[] | null>("textDocument/documentSymbol", {
       textDocument: { uri: pathToFileURL(file.absolutePath).href },
     });
+    return symbols ?? [];
   }
 
   async outgoingCalls(file: DiscoveredFile, symbol: PyrightSymbol): Promise<OutgoingCall[]> {
-    const items = await this.client.request<CallHierarchyItem[]>("textDocument/prepareCallHierarchy", {
+    const items = await this.client.request<CallHierarchyItem[] | null>("textDocument/prepareCallHierarchy", {
       textDocument: { uri: pathToFileURL(file.absolutePath).href },
       position: symbol.selectionRange.start,
     });
-    if (items.length === 0) return [];
-    return this.client.request<OutgoingCall[]>("callHierarchy/outgoingCalls", { item: items[0] });
+    if (!items || items.length === 0) return [];
+    const calls = await this.client.request<OutgoingCall[] | null>("callHierarchy/outgoingCalls", { item: items[0] });
+    return calls ?? [];
   }
 
   async dispose(): Promise<void> {

@@ -159,8 +159,10 @@ test("同一进程并发写相同缓存记录不会竞争临时文件", async ()
     contentHash: "same-content",
     extractorVersion: "test",
     pythonVersion: "3",
+    pyrightVersion: "1",
   };
 
   await Promise.all(Array.from({ length: 16 }, () => cache.write(record)));
-  assert.equal((await cache.read("same-content", "test", "3"))?.relpath, "main.py");
+  assert.equal((await cache.read("same-content", "test", "3", "1"))?.relpath, "main.py");
+  assert.equal(await cache.read("same-content", "test", "3", "2"), null);
 });
