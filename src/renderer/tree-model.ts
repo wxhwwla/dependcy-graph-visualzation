@@ -10,6 +10,8 @@ export interface TreeNode {
   exported: boolean;
   entry: boolean;
   parsed: string;
+  ownerType?: string;
+  signature?: string;
 }
 
 export interface TreeEdge {
@@ -44,7 +46,7 @@ export class ModuleTree {
   readonly roots: TreeNode[] = [];
   private readonly outgoing = new Map<number, TreeEdge[]>();
 
-  constructor(private readonly nodes: TreeNode[], edges: TreeEdge[]) {
+  constructor(private readonly nodes: TreeNode[], edges: TreeEdge[], rootOverride?: TreeNode[]) {
     const incoming = new Map<number, number>();
     for (const edge of edges) {
       const targets = this.outgoing.get(edge.from) ?? [];
@@ -54,6 +56,11 @@ export class ModuleTree {
     }
     for (const targets of this.outgoing.values()) {
       targets.sort((left, right) => nodes[left.to].qualname.localeCompare(nodes[right.to].qualname));
+    }
+    if (rootOverride) {
+      this.roots.push(...rootOverride);
+      this.roots.sort((left, right) => left.qualname.localeCompare(right.qualname));
+      return;
     }
 
     const rootIndexes = new Set<number>();
@@ -134,7 +141,10 @@ export class ModuleTree {
     return rows;
   }
 
-  *expansionSteps(targetDepth: number): Generator<{ keys: string[]; visited: number }> {
+  *expansionSteps(
+    targetDepth: number,
+    shouldExpand: (node: TreeNode) => boolean = () => true,
+  ): Generator<{ keys: string[]; visited: number }> {
     const stack: ExpansionItem[] = this.roots.map((node) => ({
       node,
       key: String(node.index),
@@ -146,7 +156,7 @@ export class ModuleTree {
       const current = stack.pop()!;
       visited += 1;
       const keys: string[] = [];
-      if (!current.ancestors.has(current.node.index) && current.depth < targetDepth) {
+      if (!current.ancestors.has(current.node.index) && current.depth < targetDepth && shouldExpand(current.node)) {
         const targets = this.children(current.node);
         const externalEdges = this.externalChildren(current.node);
         if (targets.length > 0 || externalEdges.length > 0) keys.push(current.key);
