@@ -39,6 +39,7 @@
     "build:core": "tsdown --config tsdown.config.ts",
     "build:client": "tsdown --config tsdown.client.config.ts",
     "build": "tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts && tsdown --config tsdown.config.ts && tsdown --config tsdown.client.config.ts",
+    "pretypecheck": "npm run build:renderer",
     "typecheck": "tsc --noEmit",
     "test": "tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts && tsx --test tests/*.test.ts",
     "check": "tsc --noEmit && tsdown --config tsdown.renderer.config.ts && tsx scripts/embed-renderer.ts && tsx --test tests/*.test.ts && tsdown --config tsdown.config.ts && tsdown --config tsdown.client.config.ts"

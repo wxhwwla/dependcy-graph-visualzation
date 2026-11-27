@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
 interface PendingRequest {
+  method: string;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -10,6 +11,19 @@ interface LspOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
 }
+
+/**
+ * LSP 规范中表示「服务端主动放弃该请求」的错误码，调用方应重新发起：
+ * - ContentModified (-32801)：请求发出后文档内容已变更，服务端放弃了基于旧快照的计算。
+ * - ServerCancelled (-32802)：服务端因自身原因取消了请求。
+ * rust-analyzer 在 didOpen 后触发 VFS 重载时会返回这两个错误码，
+ * 此时内容本身是稳定的，重试即可得到结果。
+ */
+const CONTENT_MODIFIED = -32801;
+const SERVER_CANCELLED = -32802;
+const RETRIABLE_ERROR_CODES = new Set([CONTENT_MODIFIED, SERVER_CANCELLED]);
+const MAX_RETRIES = 5;
+const RETRY_BASE_DELAY_MS = 25;
 
 interface NotificationWaiter {
   method: string;
@@ -72,7 +86,28 @@ export class LspClient {
     this.child.stdin.write(body);
   }
 
-  request<T>(method: string, params: unknown): Promise<T> {
+  async request<T>(method: string, params: unknown): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.requestOnce<T>(method, params);
+      } catch (error) {
+        const code = (error as { code?: number }).code;
+        if (
+          this.disposed ||
+          attempt >= MAX_RETRIES ||
+          code === undefined ||
+          !RETRIABLE_ERROR_CODES.has(code)
+        ) {
+          throw error;
+        }
+        await new Promise<void>((resolveRetry) => {
+          setTimeout(resolveRetry, RETRY_BASE_DELAY_MS * (attempt + 1));
+        });
+      }
+    }
+  }
+
+  private requestOnce<T>(method: string, params: unknown): Promise<T> {
     if (this.disposed) return Promise.reject(new Error("LSP 客户端已关闭"));
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
@@ -86,6 +121,7 @@ export class LspClient {
         reject(new Error(`LSP 请求超时: ${method} (${this.timeoutMs} ms)`));
       }, this.timeoutMs);
       this.pending.set(id, {
+        method,
         resolve: (value) => resolve(value as T),
         reject,
         timer,
@@ -187,7 +223,9 @@ export class LspClient {
     this.pending.delete(message.id);
     clearTimeout(pending.timer);
     if (message.error) {
-      const error = new Error(message.error.message ?? "LSP 请求失败") as Error & { code?: number };
+      const error = new Error(
+        `${pending.method}: ${message.error.message ?? "LSP 请求失败"}`,
+      ) as Error & { code?: number };
       error.code = message.error.code;
       pending.reject(error);
     } else {
