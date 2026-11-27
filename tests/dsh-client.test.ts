@@ -324,3 +324,33 @@ test("永久 pending 的重建启动请求也有界失败", async () => {
   }, /连续超时/);
   assert.equal(startCalls, 2);
 });
+
+test("客户端同时挂载工具卡片与两个常驻启动入口", () => {
+  const registrations: Array<{ name: string; key?: string; id?: string }> = [];
+  applyClient({
+    slots: {
+      inject: (_name: string, callback: () => void) => { callback(); },
+      register: (entry: { name: string; key?: string; id?: string }) => {
+        registrations.push(entry);
+        return undefined;
+      },
+    },
+    connection: {
+      rpc: {
+        async call(): Promise<never> {
+          throw new Error("本用例不应发起 RPC");
+        },
+      },
+    },
+  });
+
+  const toolView = registrations.find((entry) => entry.name === "tool.call.toolview");
+  assert.equal(toolView?.key, "depgraph_generate");
+
+  for (const slot of ["sidebar.footer.action", "conversation.input.right"]) {
+    assert.ok(
+      registrations.some((entry) => entry.name === slot && entry.id === "depgraph-launcher"),
+      `缺少常驻入口: ${slot}`,
+    );
+  }
+});

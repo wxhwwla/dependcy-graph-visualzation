@@ -1,5 +1,6 @@
 import { Component, createElement } from "react";
 import type { AnalyzeProgress } from "../../core/types";
+import { registerLauncher } from "./launcher";
 
 interface ToolViewProps {
   block?: unknown;
@@ -64,7 +65,10 @@ interface SlotContext {
   connection: ClientConnection;
   slots: {
     inject: (name: string, callback: () => void) => void;
-    register: (entry: { name: string; key: string }, component: typeof DepgraphToolView) => void;
+    register: (
+      entry: { name: string; key?: string; id?: string },
+      component: unknown,
+    ) => unknown;
   };
 }
 
@@ -253,4 +257,5 @@ export function apply(
   ctx.slots.inject("tool.call.toolview", () => {
     ctx.slots.register({ name: "tool.call.toolview", key: "depgraph_generate" }, DepgraphToolView);
   });
+  registerLauncher(ctx);
 }
